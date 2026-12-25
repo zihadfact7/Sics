@@ -1,0 +1,6 @@
+{
+  "name": "SICS",
+  "description": "Savings and Investment Cooperative Society — সদস্য হিসাব, আয়-ব্যয়, পোল ও লোগো ব্যবস্থাপনার অ্যাপ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

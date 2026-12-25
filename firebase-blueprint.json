@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Trusted co-admin registry document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID of the admin." },
+        "email": { "type": "string", "description": "Verified lowercase email of the admin." },
+        "addedBy": { "type": "string", "description": "UID of the admin who granted access." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["uid", "email", "addedBy", "createdAt"]
+    },
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "O(1) membership lookup table keyed by lowercase email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Lowercase Google email of the authorized member." },
+        "memberId": { "type": "string", "description": "Linked document ID in /members." },
+        "active": { "type": "boolean", "description": "Whether membership access is active." },
+        "addedBy": { "type": "string", "description": "Admin UID who added this email." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["email", "memberId", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Society member account managed exclusively by admins.",
+      "type": "object",
+      "properties": {
+        "memberCode": { "type": "string", "description": "Society member code (e.g. SM-001)." },
+        "fullName": { "type": "string", "description": "Full display name of the member." },
+        "email": { "type": "string", "description": "Lowercase Google email used for login matching." },
+        "phone": { "type": "string", "description": "Optional phone number." },
+        "designation": { "type": "string", "description": "Role/title in the society." },
+        "monthlyTarget": { "type": "integer", "description": "Monthly deposit target in BDT." },
+        "totalDeposited": { "type": "integer", "description": "Cumulative deposited amount in BDT." },
+        "status": { "type": "string", "enum": ["active", "inactive"], "description": "Member status." },
+        "note": { "type": "string", "description": "Optional admin note." },
+        "createdBy": { "type": "string", "description": "Admin UID who created this record." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["memberCode", "fullName", "email", "designation", "monthlyTarget", "totalDeposited", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LedgerTransaction": {
+      "title": "LedgerTransaction",
+      "description": "Income or expense entry recorded by admin.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["income", "expense"], "description": "Transaction direction." },
+        "category": { "type": "string", "description": "Income/expense category head (খাত)." },
+        "title": { "type": "string", "description": "Short description of the entry." },
+        "amount": { "type": "integer", "description": "Amount in whole BDT (> 0)." },
+        "dateMillis": { "type": "integer", "description": "Transaction date in epoch milliseconds." },
+        "memberId": { "type": "string", "description": "Optional linked member ID for deposits." },
+        "memberName": { "type": "string", "description": "Optional linked member name." },
+        "memberEmail": { "type": "string", "description": "Optional lowercase email of linked member." },
+        "createdBy": { "type": "string", "description": "Admin UID who recorded the entry." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["type", "category", "title", "amount", "dateMillis", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Poll": {
+      "title": "Poll",
+      "description": "Society voting poll created by admin.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string", "description": "Poll question text." },
+        "options": { "type": "array", "description": "List of 2 to 6 choice labels." },
+        "status": { "type": "string", "enum": ["active", "closed"], "description": "Poll status." },
+        "createdBy": { "type": "string", "description": "Admin UID who created the poll." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["question", "options", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PollVote": {
+      "title": "PollVote",
+      "description": "Single immutable vote cast by an authenticated society member or admin.",
+      "type": "object",
+      "properties": {
+        "voterUid": { "type": "string", "description": "Firebase Auth UID of the voter." },
+        "voterName": { "type": "string", "description": "Display name of the voter." },
+        "optionIndex": { "type": "integer", "description": "Zero-based index into poll options." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["voterUid", "voterName", "optionIndex", "createdAt"]
+    },
+    "SocietySettings": {
+      "title": "SocietySettings",
+      "description": "Society name, tagline, address, and optional compressed Base64 logo.",
+      "type": "object",
+      "properties": {
+        "societyName": { "type": "string", "description": "Official society name." },
+        "tagline": { "type": "string", "description": "Short society motto." },
+        "address": { "type": "string", "description": "Optional society address." },
+        "logoBase64": { "type": "string", "description": "Optional Base64-encoded small JPEG logo (<= 300KB)." },
+        "updatedBy": { "type": "string", "description": "Admin UID who last updated settings." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["societyName", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Co-admin UID registry."
+    },
+    "/authorized_emails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Email-to-member access gate for instant verification and revocation."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Society member accounts managed exclusively by admins."
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/LedgerTransaction" },
+      "description": "Society income, expense, and member deposit ledger entries."
+    },
+    "/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/Poll" },
+      "description": "Society polls created by admins."
+    },
+    "/polls/{pollId}/votes/{voterUid}": {
+      "schema": { "$ref": "#/entities/PollVote" },
+      "description": "Per-user votes on a poll."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/SocietySettings" },
+      "description": "Society branding document at /settings/society."
+    }
+  }
+}

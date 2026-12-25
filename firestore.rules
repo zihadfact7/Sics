@@ -1,0 +1,274 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() > 0 &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmail() &&
+             request.auth.token.email.lower() == 'mdashik904626@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isSocietyMember() {
+      return isVerifiedEmail() &&
+             exists(/databases/$(database)/documents/authorized_emails/$(request.auth.token.email.lower()));
+    }
+
+    function isValidId(id) {
+      return id is string &&
+             id.size() >= 1 &&
+             id.size() <= 128 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(email) {
+      return email is string &&
+             email.size() >= 5 &&
+             email.size() <= 128 &&
+             email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidPastOrNowTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Schema Validators ---
+    function isValidAdmin(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             isValidEmailKey(data.email) &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidAuthorizedEmail(data) {
+      return isValidEmailKey(data.email) &&
+             isValidId(data.memberId) &&
+             data.active is bool &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128 &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidMember(data) {
+      return data.memberCode is string && data.memberCode.size() >= 1 && data.memberCode.size() <= 30 &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             isValidEmailKey(data.email) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+             data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 40 &&
+             data.monthlyTarget is int && data.monthlyTarget >= 0 && data.monthlyTarget <= 10000000 &&
+             data.totalDeposited is int && data.totalDeposited >= 0 && data.totalDeposited <= 1000000000 &&
+             (data.status == 'active' || data.status == 'inactive') &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidTransaction(data) {
+      return (data.type == 'income' || data.type == 'expense') &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.amount is int && data.amount > 0 && data.amount <= 1000000000 &&
+             data.dateMillis is int && data.dateMillis > 0 &&
+             (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128)) &&
+             (!('memberName' in data) || (data.memberName is string && data.memberName.size() <= 80)) &&
+             (!('memberEmail' in data) || (data.memberEmail is string && data.memberEmail.size() <= 128)) &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidPoll(data) {
+      return data.question is string && data.question.size() >= 3 && data.question.size() <= 200 &&
+             data.options is list && data.options.size() >= 2 && data.options.size() <= 6 &&
+             data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 80 &&
+             data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 80 &&
+             (data.status == 'active' || data.status == 'closed') &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             isValidPastOrNowTimestamp(data.createdAt) &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    function isValidPollVote(data) {
+      return data.voterUid is string && data.voterUid == request.auth.uid &&
+             data.voterName is string && data.voterName.size() >= 1 && data.voterName.size() <= 80 &&
+             data.optionIndex is int && data.optionIndex >= 0 && data.optionIndex < 6 &&
+             isValidPastOrNowTimestamp(data.createdAt);
+    }
+
+    function isValidSocietySettings(data) {
+      return data.societyName is string && data.societyName.size() >= 2 && data.societyName.size() <= 80 &&
+             (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 120)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 160)) &&
+             (!('logoBase64' in data) || (data.logoBase64 is string && data.logoBase64.size() <= 300000)) &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             isValidPastOrNowTimestamp(data.updatedAt);
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Admins registry
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isAdmin() || request.auth.uid == uid);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(uid) &&
+                       incoming().keys().hasAll(['uid', 'email', 'addedBy', 'createdAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'addedBy', 'createdAt']) &&
+                       incoming().uid == uid &&
+                       incoming().addedBy == request.auth.uid &&
+                       isValidAdmin(incoming());
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    // 2. Authorized email lookup gate (O(1) membership check)
+    match /authorized_emails/{emailKey} {
+      allow get: if isSignedIn() &&
+                    isValidEmailKey(emailKey) &&
+                    (isAdmin() || (isVerifiedEmail() && request.auth.token.email.lower() == emailKey));
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidEmailKey(emailKey) &&
+                       incoming().keys().hasAll(['email', 'memberId', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['email', 'memberId', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().email == emailKey &&
+                       incoming().addedBy == request.auth.uid &&
+                       isValidAuthorizedEmail(incoming());
+      allow update: if isAdmin() &&
+                       isValidEmailKey(emailKey) &&
+                       isValidAuthorizedEmail(incoming()) &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().addedBy == existing().addedBy &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidEmailKey(emailKey);
+    }
+
+    // 3. Society Member Profiles (strict PII protection + admin-only write)
+    match /members/{memberId} {
+      allow get: if isSignedIn() &&
+                    isValidId(memberId) &&
+                    (isAdmin() || (isVerifiedEmail() && existing().email == request.auth.token.email.lower()));
+      allow list: if isAdmin() ||
+                     (isVerifiedEmail() && resource.data.email == request.auth.token.email.lower());
+      allow create: if isAdmin() &&
+                       isValidId(memberId) &&
+                       incoming().keys().hasAll(['memberCode', 'fullName', 'email', 'designation', 'monthlyTarget', 'totalDeposited', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberCode', 'fullName', 'email', 'phone', 'designation', 'monthlyTarget', 'totalDeposited', 'status', 'note', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdBy == request.auth.uid &&
+                       isValidMember(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(memberId) &&
+                       isValidMember(incoming()) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['memberCode', 'fullName', 'email', 'phone', 'designation', 'monthlyTarget', 'totalDeposited', 'status', 'note', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    // 4. Unified Income / Expense / Member Deposit Ledger
+    match /transactions/{transactionId} {
+      allow get: if isSignedIn() && isValidId(transactionId) && (isAdmin() || isSocietyMember());
+      allow list: if isAdmin() || isSocietyMember();
+      allow create: if isAdmin() &&
+                       isValidId(transactionId) &&
+                       incoming().keys().hasAll(['type', 'category', 'title', 'amount', 'dateMillis', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['type', 'category', 'title', 'amount', 'dateMillis', 'memberId', 'memberName', 'memberEmail', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdBy == request.auth.uid &&
+                       isValidTransaction(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(transactionId) &&
+                       isValidTransaction(incoming()) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['type', 'category', 'title', 'amount', 'dateMillis', 'memberId', 'memberName', 'memberEmail', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(transactionId);
+    }
+
+    // 5. Polls & Votes
+    match /polls/{pollId} {
+      allow get: if isSignedIn() && isValidId(pollId) && (isAdmin() || isSocietyMember());
+      allow list: if isAdmin() || isSocietyMember();
+      allow create: if isAdmin() &&
+                       isValidId(pollId) &&
+                       incoming().keys().hasAll(['question', 'options', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['question', 'options', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdBy == request.auth.uid &&
+                       isValidPoll(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(pollId) &&
+                       isValidPoll(incoming()) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(pollId);
+
+      match /votes/{voterUid} {
+        allow get: if isSignedIn() && isValidId(pollId) && isValidId(voterUid) && (isAdmin() || isSocietyMember());
+        allow list: if isAdmin() || isSocietyMember();
+        allow create: if isSignedIn() &&
+                         isValidId(pollId) &&
+                         isValidId(voterUid) &&
+                         request.auth.uid == voterUid &&
+                         (isAdmin() || isSocietyMember()) &&
+                         incoming().keys().hasAll(['voterUid', 'voterName', 'optionIndex', 'createdAt']) &&
+                         incoming().keys().hasOnly(['voterUid', 'voterName', 'optionIndex', 'createdAt']) &&
+                         isValidPollVote(incoming()) &&
+                         exists(/databases/$(database)/documents/polls/$(pollId)) &&
+                         get(/databases/$(database)/documents/polls/$(pollId)).data.status == 'active' &&
+                         incoming().optionIndex < get(/databases/$(database)/documents/polls/$(pollId)).data.options.size();
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(pollId) && isValidId(voterUid);
+      }
+    }
+
+    // 6. Society Settings & Logo (public read to authenticated users, admin-only write)
+    match /settings/{docId} {
+      allow get: if isSignedIn() && docId == 'society';
+      allow list: if false;
+      allow create: if isAdmin() &&
+                       docId == 'society' &&
+                       incoming().keys().hasAll(['societyName', 'updatedBy', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['societyName', 'tagline', 'address', 'logoBase64', 'updatedBy', 'updatedAt']) &&
+                       incoming().updatedBy == request.auth.uid &&
+                       isValidSocietySettings(incoming());
+      allow update: if isAdmin() &&
+                       docId == 'society' &&
+                       isValidSocietySettings(incoming()) &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['societyName', 'tagline', 'address', 'logoBase64', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}
