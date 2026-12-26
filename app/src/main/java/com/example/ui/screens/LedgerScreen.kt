@@ -68,19 +68,28 @@ import com.example.data.FundSummary
 import com.example.data.IncomeExpenseCategories
 import com.example.data.LedgerTransaction
 import com.example.data.Member
-import com.example.data.formatBengaliDate
+import com.example.data.MemberPaymentSummary
+import com.example.data.formatLocalizedDate
+import com.example.data.formatMoney
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FundSummaryHeroCard
 import com.example.ui.components.ReadOnlyNoticeBanner
 import com.example.ui.components.TransactionRowCard
+import com.example.data.formatDigits
+import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import com.example.data.formatBangladeshDateTime
+import com.example.ui.theme.LocalAppColors
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LocalAppStrings
 
-private enum class LedgerFilter(val label: String) {
-    ALL("সব"),
-    INCOME("আয়"),
-    EXPENSE("ব্যয়"),
-    MINE("আমার জমা")
-}
+private enum class LedgerFilter { ALL, INCOME, EXPENSE, LOANS, MINE }
 
 @Composable
 fun LedgerScreen(
@@ -88,16 +97,23 @@ fun LedgerScreen(
     currentUserEmail: String,
     transactions: List<LedgerTransaction>,
     fundSummary: FundSummary,
+    isBusy: Boolean = false,
+    onRecordLoanReturn: (LedgerTransaction, Long) -> Unit = { _, _ -> },
     onAddClick: () -> Unit,
     onTransactionClick: (LedgerTransaction) -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val appColors = LocalAppColors.current
+    val lang = s.language
     var filter by remember { mutableStateOf(LedgerFilter.ALL) }
+    var returningLoan by remember { mutableStateOf<LedgerTransaction?>(null) }
 
     val filtered = remember(transactions, filter, currentUserEmail) {
         when (filter) {
             LedgerFilter.ALL -> transactions
-            LedgerFilter.INCOME -> transactions.filter { it.incomeType }
-            LedgerFilter.EXPENSE -> transactions.filter { !it.incomeType }
+            LedgerFilter.INCOME -> transactions.filter { it.incomeType && !it.loanType }
+            LedgerFilter.EXPENSE -> transactions.filter { !it.incomeType && !it.loanType }
+            LedgerFilter.LOANS -> transactions.filter { it.loanType }
             LedgerFilter.MINE -> transactions.filter {
                 it.memberEmail.equals(currentUserEmail, ignoreCase = true)
             }
@@ -116,15 +132,29 @@ fun LedgerScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "আয়-ব্যয় হিসাব",
+                            text = s.ledgerTitle,
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "তারিখ, খাত ও টাকার পরিমাণসহ সমিতির সম্পূর্ণ খাতা",
+                            text = s.ledgerSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        // Total Transactions stat moved from Home into Ledger (#23D)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                        ) {
+                            Text(
+                                text = "${s.totalTransactions}: ${formatDigits(fundSummary.totalTransactionsCount.toString(), lang)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
 
@@ -135,7 +165,7 @@ fun LedgerScreen(
                 item {
                     FundSummaryHeroCard(
                         summary = fundSummary,
-                        title = "বর্তমান তহবিল"
+                        title = s.societyFund
                     )
                 }
 
@@ -147,17 +177,77 @@ fun LedgerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val tabs = if (isAdmin) {
-                            listOf(LedgerFilter.ALL, LedgerFilter.INCOME, LedgerFilter.EXPENSE)
+                            listOf(LedgerFilter.ALL, LedgerFilter.INCOME, LedgerFilter.EXPENSE, LedgerFilter.LOANS)
                         } else {
                             LedgerFilter.entries
                         }
                         tabs.forEach { tab ->
+                            val label = when (tab) {
+                                LedgerFilter.ALL -> s.filterAll
+                                LedgerFilter.INCOME -> s.filterIncome
+                                LedgerFilter.EXPENSE -> s.filterExpense
+                                LedgerFilter.LOANS -> s.filterLoans
+                                LedgerFilter.MINE -> s.filterMine
+                            }
                             FilterChip(
                                 selected = filter == tab,
                                 onClick = { filter = tab },
-                                label = { Text(tab.label) },
+                                label = { Text(label) },
                                 modifier = Modifier.testTag("ledger_filter_${tab.name.lowercase()}")
                             )
+                        }
+                    }
+                }
+
+                if (filter == LedgerFilter.LOANS) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = appColors.infoContainer,
+                            border = BorderStroke(1.dp, appColors.info.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(appColors.info.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Handshake,
+                                        contentDescription = null,
+                                        tint = appColors.info
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (lang == AppLanguage.EN) "Total Returnable Loans" else "মোট ফেরতযোগ্য ধার",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = appColors.onInfoContainer.copy(alpha = 0.85f)
+                                    )
+                                    Text(
+                                        text = formatMoney(fundSummary.totalLoansReturnable, lang),
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = appColors.onInfoContainer
+                                    )
+                                    Text(
+                                        text = if (lang == AppLanguage.EN) {
+                                            "Separate from Ranking & monthly savings targets."
+                                        } else {
+                                            "র‍্যাংকিং ও মাসিক সঞ্চয় থেকে সম্পূর্ণ আলাদা হিসাব।"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = appColors.onInfoContainer.copy(alpha = 0.78f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -166,10 +256,98 @@ fun LedgerScreen(
                     item {
                         EmptyStateView(
                             icon = Icons.Outlined.ReceiptLong,
-                            title = "কোনো এন্ট্রি পাওয়া যায়নি",
-                            subtitle = if (isAdmin) "নিচের '+' বোতামে ট্যাপ করে আয় বা ব্যয়ের হিসাব যোগ করুন।"
-                            else "এই ফিল্টারে এখনো কোনো হিসাব নেই।"
+                            title = s.noEntriesFound,
+                            subtitle = if (isAdmin) {
+                                if (lang == AppLanguage.EN) "Tap '+' below to add an income or expense entry."
+                                else "নিচের '+' বোতামে ট্যাপ করে আয় বা ব্যয়ের হিসাব যোগ করুন।"
+                            } else {
+                                if (lang == AppLanguage.EN) "No entries match this filter yet."
+                                else "এই ফিল্টারে এখনো কোনো হিসাব নেই।"
+                            }
                         )
+                    }
+                } else if (filter == LedgerFilter.LOANS) {
+                    items(filtered, key = { it.id }) { tx ->
+                        val isReturnEntry = tx.paymentKind == "loan_return"
+                        val remaining = (tx.amount - tx.returnedAmount).coerceAtLeast(0L)
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tx.memberName.ifBlank { tx.title },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (isReturnEntry) {
+                                                if (lang == AppLanguage.EN) "Loan Returned" else "ধার পরিশোধ"
+                                            } else {
+                                                if (lang == AppLanguage.EN) "Loan Given to Society" else "সমিতিকে ধার"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isReturnEntry) appColors.success else appColors.info
+                                        )
+                                    }
+                                    Text(
+                                        text = formatMoney(tx.amount, lang),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (isReturnEntry) appColors.danger else appColors.info
+                                    )
+                                }
+                                Text(
+                                    text = formatBangladeshDateTime(
+                                        if (tx.submittedAtMillis > 0L) tx.submittedAtMillis else tx.dateMillis,
+                                        lang
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!isReturnEntry) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (lang == AppLanguage.EN) {
+                                                "Returned: ${formatMoney(tx.returnedAmount, lang)} • Left: ${formatMoney(remaining, lang)}"
+                                            } else {
+                                                "ফেরত: ${formatMoney(tx.returnedAmount, lang)} • বাকি: ${formatMoney(remaining, lang)}"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (isAdmin && remaining > 0L) {
+                                            OutlinedButton(
+                                                onClick = { returningLoan = tx },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, appColors.info.copy(alpha = 0.6f)),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = appColors.info),
+                                                modifier = Modifier.testTag("return_loan_btn_${tx.id}")
+                                            ) {
+                                                Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(if (lang == AppLanguage.EN) "Return" else "ফেরত")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     items(filtered, key = { it.id }) { tx ->
@@ -192,9 +370,49 @@ fun LedgerScreen(
                     .padding(20.dp)
                     .testTag("add_transaction_fab")
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "নতুন আয়-ব্যয় যোগ করুন")
+                Icon(Icons.Rounded.Add, contentDescription = s.addLedgerTitle)
             }
         }
+    }
+
+    returningLoan?.let { loanTx ->
+        val maxRemaining = (loanTx.amount - loanTx.returnedAmount).coerceAtLeast(0L)
+        var amountInput by remember(loanTx.id) { mutableStateOf(maxRemaining.toString()) }
+        AlertDialog(
+            onDismissRequest = { returningLoan = null },
+            title = { Text(if (lang == AppLanguage.EN) "Record Loan Return" else "ধার ফেরত রেকর্ড", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${loanTx.memberName} • ${if (lang == AppLanguage.EN) "Remaining" else "বাকি ফেরতযোগ্য"}: ${formatMoney(maxRemaining, lang)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { amountInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text(s.amountLabel) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isBusy && (amountInput.toLongOrNull() ?: 0L) in 1..maxRemaining,
+                    onClick = {
+                        val amt = amountInput.toLongOrNull() ?: 0L
+                        if (amt in 1..maxRemaining) {
+                            onRecordLoanReturn(loanTx, amt)
+                            returningLoan = null
+                        }
+                    }
+                ) { Text(s.save) }
+            },
+            dismissButton = {
+                TextButton(onClick = { returningLoan = null }) { Text(s.cancel) }
+            }
+        )
     }
 }
 
@@ -202,7 +420,9 @@ fun LedgerScreen(
 @Composable
 fun TransactionEditorSheet(
     existingTx: LedgerTransaction?,
+    initialType: String = "income",
     preselectedMember: Member? = null,
+    preselectedPaymentSummary: MemberPaymentSummary? = null,
     members: List<Member>,
     isBusy: Boolean,
     onDismiss: () -> Unit,
@@ -211,41 +431,58 @@ fun TransactionEditorSheet(
         category: String,
         title: String,
         amount: Long,
+        fineAmount: Long,
         dateMillis: Long,
         linkedMember: Member?
     ) -> Unit,
     onDelete: (LedgerTransaction) -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var type by remember(existingTx) { mutableStateOf(existingTx?.type ?: "income") }
-    var category by remember(existingTx, preselectedMember) {
+
+    var type by remember(existingTx, initialType) { mutableStateOf(existingTx?.type ?: initialType) }
+    var category by remember(existingTx, initialType, preselectedMember) {
         mutableStateOf(
             existingTx?.category
-                ?: if (preselectedMember != null) "মাসিক চাঁদা"
+                ?: if (initialType == "expense") IncomeExpenseCategories.expenseCategories.first()
                 else IncomeExpenseCategories.incomeCategories.first()
         )
     }
     var title by remember(existingTx, preselectedMember) {
         mutableStateOf(
             existingTx?.title
-                ?: if (preselectedMember != null) "${preselectedMember.fullName}-এর চাঁদা জমা" else ""
+                ?: if (preselectedMember != null) {
+                    if (lang == AppLanguage.EN) "${preselectedMember.fullName} Monthly Savings"
+                    else "${preselectedMember.fullName}-এর মাসিক শেয়ার সঞ্চয়"
+                } else ""
         )
     }
-    var amountText by remember(existingTx, preselectedMember) {
-        mutableStateOf(
-            existingTx?.amount?.toString()
-                ?: if (preselectedMember != null && preselectedMember.monthlyTarget > 0)
-                    preselectedMember.monthlyTarget.toString()
-                else ""
-        )
+    val initialAmount = remember(existingTx, preselectedMember, preselectedPaymentSummary) {
+        when {
+            existingTx != null -> existingTx.amount.toString()
+            preselectedPaymentSummary != null && preselectedPaymentSummary.totalRemainingDue > 0L ->
+                preselectedPaymentSummary.totalRemainingDue.toString()
+            preselectedMember != null -> preselectedMember.effectiveMonthlyTarget.toString()
+            else -> ""
+        }
     }
+    val initialFine = remember(existingTx, preselectedPaymentSummary) {
+        when {
+            existingTx != null && existingTx.fineAmount > 0L -> existingTx.fineAmount.toString()
+            preselectedPaymentSummary != null && preselectedPaymentSummary.fineAmount > 0L ->
+                preselectedPaymentSummary.fineAmount.toString()
+            else -> ""
+        }
+    }
+    var amountText by remember(existingTx, preselectedMember, preselectedPaymentSummary) { mutableStateOf(initialAmount) }
+    var fineAmountText by remember(existingTx, preselectedPaymentSummary) { mutableStateOf(initialFine) }
     var dateMillis by remember(existingTx) {
         mutableLongStateOf(existingTx?.dateMillis ?: System.currentTimeMillis())
     }
     var selectedMember by remember(existingTx, preselectedMember, members) {
         mutableStateOf(
-            preselectedMember
-                ?: members.firstOrNull { it.id == existingTx?.memberId }
+            preselectedMember ?: members.firstOrNull { it.id == existingTx?.memberId }
         )
     }
     var showDatePicker by remember { mutableStateOf(false) }
@@ -279,7 +516,7 @@ fun TransactionEditorSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (existingTx == null) "নতুন আয়-ব্যয় লিখুন" else "হিসাব সম্পাদনা করুন",
+                    text = if (existingTx == null) s.addLedgerTitle else s.editLedgerTitle,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -287,14 +524,13 @@ fun TransactionEditorSheet(
                     IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "হিসাব মুছে ফেলুন",
+                            contentDescription = s.delete,
                             tint = MaterialTheme.colorScheme.error
                         )
                     }
                 }
             }
 
-            // Type Toggle
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = type == "income",
@@ -305,21 +541,21 @@ fun TransactionEditorSheet(
                         }
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                ) { Text("আয় / জমা") }
+                ) { Text(s.incomeTab) }
                 SegmentedButton(
                     selected = type == "expense",
                     onClick = {
                         type = "expense"
                         selectedMember = null
+                        fineAmountText = ""
                         if (category !in IncomeExpenseCategories.expenseCategories) {
                             category = IncomeExpenseCategories.expenseCategories.first()
                         }
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                ) { Text("ব্যয় / খরচ") }
+                ) { Text(s.expenseTab) }
             }
 
-            // Date Picker Trigger
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -339,12 +575,12 @@ fun TransactionEditorSheet(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "তারিখ",
+                            text = s.dateLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = formatBengaliDate(dateMillis),
+                            text = formatLocalizedDate(dateMillis, lang),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium
                         )
@@ -352,7 +588,6 @@ fun TransactionEditorSheet(
                 }
             }
 
-            // Category Dropdown
             ExposedDropdownMenuBox(
                 expanded = categoryExpanded,
                 onExpandedChange = { categoryExpanded = it }
@@ -360,7 +595,7 @@ fun TransactionEditorSheet(
                 OutlinedTextField(
                     value = category,
                     onValueChange = { category = it },
-                    label = { Text("খাত (যেমন: মাসিক চাঁদা)") },
+                    label = { Text(s.categoryLabel) },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -383,17 +618,16 @@ fun TransactionEditorSheet(
                 }
             }
 
-            // Optional member selector for Income
             if (type == "income" && members.isNotEmpty()) {
                 ExposedDropdownMenuBox(
                     expanded = memberExpanded,
                     onExpandedChange = { memberExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value = selectedMember?.let { "${it.fullName} (${it.memberCode})" } ?: "সাধারণ আয় (সদস্য ছাড়া)",
+                        value = selectedMember?.let { "${it.fullName} (${it.memberCode})" } ?: s.generalIncomeNoMember,
                         onValueChange = {},
                         readOnly = true,
-                        label = { Text("সদস্য নির্বাচন (ঐচ্ছিক)") },
+                        label = { Text(s.optionalMemberLabel) },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = memberExpanded) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -404,7 +638,7 @@ fun TransactionEditorSheet(
                         onDismissRequest = { memberExpanded = false }
                     ) {
                         DropdownMenuItem(
-                            text = { Text("সাধারণ আয় (সদস্য ছাড়া)") },
+                            text = { Text(s.generalIncomeNoMember) },
                             onClick = {
                                 selectedMember = null
                                 memberExpanded = false
@@ -416,7 +650,11 @@ fun TransactionEditorSheet(
                                 onClick = {
                                     selectedMember = member
                                     if (title.isBlank()) {
-                                        title = "${member.fullName}-এর চাঁদা জমা"
+                                        title = if (lang == AppLanguage.EN) "${member.fullName} Monthly Savings"
+                                        else "${member.fullName}-এর মাসিক শেয়ার সঞ্চয়"
+                                    }
+                                    if (amountText.isBlank()) {
+                                        amountText = member.effectiveMonthlyTarget.toString()
                                     }
                                     memberExpanded = false
                                 }
@@ -426,11 +664,28 @@ fun TransactionEditorSheet(
                 }
             }
 
+            if (preselectedPaymentSummary != null && preselectedPaymentSummary.fineAmount > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
+                ) {
+                    Text(
+                        text = if (lang == AppLanguage.EN) {
+                            "Auto-filled flat late fine: ${formatMoney(preselectedPaymentSummary.fineAmount, lang)} included in total ${formatMoney(preselectedPaymentSummary.totalRemainingDue, lang)}."
+                        } else {
+                            "নির্দিষ্ট জরিমানা (${formatMoney(preselectedPaymentSummary.fineAmount, lang)}) সহ মোট বকেয়া ${formatMoney(preselectedPaymentSummary.totalRemainingDue, lang)} স্বয়ংক্রিয়ভাবে বসানো হয়েছে।"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
-                label = { Text("বিবরণ") },
-                placeholder = { Text("যেমন: ডিসেম্বর মাসের চাঁদা") },
+                label = { Text(s.descriptionLabel) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("tx_title_input"),
@@ -440,13 +695,26 @@ fun TransactionEditorSheet(
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { input -> amountText = input.filter { it.isDigit() } },
-                label = { Text("টাকার পরিমাণ (৳)") },
+                label = { Text(s.amountLabel) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("tx_amount_input"),
                 singleLine = true
             )
+
+            if (type == "income") {
+                OutlinedTextField(
+                    value = fineAmountText,
+                    onValueChange = { input -> fineAmountText = input.filter { it.isDigit() } },
+                    label = { Text(s.fineIncludedLabel) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tx_fine_input"),
+                    singleLine = true
+                )
+            }
 
             if (validationError != null) {
                 Text(
@@ -466,18 +734,20 @@ fun TransactionEditorSheet(
                         .weight(1f)
                         .height(50.dp),
                     shape = RoundedCornerShape(14.dp)
-                ) { Text("বাতিল") }
+                ) { Text(s.cancel) }
 
                 Button(
                     onClick = {
                         val parsedAmount = amountText.toLongOrNull() ?: 0L
+                        val parsedFine = if (type == "income") (fineAmountText.toLongOrNull() ?: 0L) else 0L
                         when {
-                            category.isBlank() -> validationError = "খাতের নাম লিখুন।"
-                            title.isBlank() -> validationError = "বিবরণ লিখুন।"
-                            parsedAmount <= 0L -> validationError = "সঠিক টাকার পরিমাণ দিন।"
+                            category.isBlank() -> validationError = if (lang == AppLanguage.EN) "Enter a category." else "খাতের নাম লিখুন।"
+                            title.isBlank() -> validationError = if (lang == AppLanguage.EN) "Enter a description." else "বিবরণ লিখুন।"
+                            parsedAmount <= 0L -> validationError = if (lang == AppLanguage.EN) "Enter a valid amount." else "সঠিক টাকার পরিমাণ দিন।"
+                            parsedFine > parsedAmount -> validationError = if (lang == AppLanguage.EN) "Fine cannot exceed total amount." else "জরিমানা মোট টাকার চেয়ে বেশি হতে পারে না।"
                             else -> {
                                 validationError = null
-                                onSave(type, category, title, parsedAmount, dateMillis, selectedMember)
+                                onSave(type, category, title, parsedAmount, parsedFine, dateMillis, selectedMember)
                             }
                         }
                     },
@@ -495,7 +765,7 @@ fun TransactionEditorSheet(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        Text(if (existingTx == null) "সংরক্ষণ করুন" else "আপডেট করুন")
+                        Text(if (existingTx == null) s.save else s.update)
                     }
                 }
             }
@@ -512,10 +782,10 @@ fun TransactionEditorSheet(
                         pickerState.selectedDateMillis?.let { dateMillis = it }
                         showDatePicker = false
                     }
-                ) { Text("ঠিক আছে") }
+                ) { Text(s.ok) }
             },
             dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("বাতিল") }
+                TextButton(onClick = { showDatePicker = false }) { Text(s.cancel) }
             }
         ) {
             DatePicker(state = pickerState)
@@ -524,8 +794,9 @@ fun TransactionEditorSheet(
 
     if (showDeleteConfirm && existingTx != null) {
         ConfirmDeleteDialog(
-            title = "হিসাব মুছে ফেলবেন?",
-            message = "‘${existingTx.title}’ হিসাবটি স্থায়ীভাবে মুছে যাবে।",
+            title = if (lang == AppLanguage.EN) "Delete entry?" else "হিসাব মুছে ফেলবেন?",
+            message = if (lang == AppLanguage.EN) "'${existingTx.title}' will be permanently removed."
+            else "‘${existingTx.title}’ হিসাবটি স্থায়ীভাবে মুছে যাবে।",
             onConfirm = {
                 showDeleteConfirm = false
                 onDelete(existingTx)

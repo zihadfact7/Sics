@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,20 +25,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +49,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,18 +64,24 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -72,24 +89,52 @@ import androidx.compose.ui.unit.dp
 import com.example.data.IncomeExpenseCategories
 import com.example.data.LedgerTransaction
 import com.example.data.Member
-import com.example.data.formatTaka
-import com.example.data.toBengaliDigits
+import com.example.data.MemberPaymentSummary
+import com.example.data.SHARE_UNIT_PRICE
+import com.example.data.decodeBase64ToBitmap
+import com.example.data.encodeImageUriToBase64
+import com.example.data.formatDigits
+import com.example.data.formatMoney
+import com.example.security.ContactNormalizer
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.FullImagePreviewDialog
+import com.example.ui.components.MemberAvatar
 import com.example.ui.components.MemberCard
+import com.example.ui.components.PaymentAlertBanner
 import com.example.ui.components.ReadOnlyNoticeBanner
 import com.example.ui.components.TransactionRowCard
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.ExpenseContainer
 import com.example.ui.theme.ExpenseCrimson
 import com.example.ui.theme.GoldSecondary
+import com.example.ui.theme.HeroChampagne
+import com.example.ui.theme.HeroMintMuted
+import com.example.ui.theme.HeroObsidianEnd
+import com.example.ui.theme.HeroObsidianMid
+import com.example.ui.theme.HeroObsidianStart
+import com.example.ui.theme.HeroRoseMuted
 import com.example.ui.theme.JadeTertiary
 import com.example.ui.theme.JadeTertiaryContainer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+import com.example.data.MemberRankStanding
+import com.example.data.PublicMemberProfile
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.outlined.LocationOn
 
 @Composable
 fun MembersScreen(
     isAdmin: Boolean,
     members: List<Member>,
+    publicMembers: List<PublicMemberProfile> = emptyList(),
+    rankings: List<MemberRankStanding> = emptyList(),
     ownMember: Member?,
+    ownPaymentSummary: MemberPaymentSummary?,
+    memberPaymentSummaries: Map<String, MemberPaymentSummary>,
     transactions: List<LedgerTransaction>,
     onAddMemberClick: () -> Unit,
     onMemberClick: (Member) -> Unit
@@ -97,23 +142,215 @@ fun MembersScreen(
     if (isAdmin) {
         AdminMembersView(
             members = members,
+            memberPaymentSummaries = memberPaymentSummaries,
             onAddMemberClick = onAddMemberClick,
             onMemberClick = onMemberClick
         )
     } else {
-        MemberOwnAccountView(
-            ownMember = ownMember,
-            transactions = transactions
+        PublicMembersDirectoryView(
+            publicMembers = publicMembers,
+            rankings = rankings
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PublicMembersDirectoryView(
+    publicMembers: List<PublicMemberProfile>,
+    rankings: List<MemberRankStanding>
+) {
+    val s = LocalAppStrings.current
+    val lang = s.language
+    var query by remember { mutableStateOf("") }
+    var selectedProfile by remember { mutableStateOf<PublicMemberProfile?>(null) }
+
+    val rankLookup = remember(rankings) { rankings.associateBy { it.memberId } }
+    val filtered = remember(publicMembers, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) publicMembers
+        else publicMembers.filter {
+            it.fullName.lowercase().contains(q) ||
+                it.memberCode.lowercase().contains(q) ||
+                it.designation.lowercase().contains(q) ||
+                it.address.lowercase().contains(q)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = s.memberListTitle,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (lang == AppLanguage.EN) {
+                            "${publicMembers.size} member(s) • Sensitive IDs & emails are strictly private."
+                        } else {
+                            "মোট ${formatDigits(publicMembers.size.toString(), lang)} জন সদস্য • NID ও গোপন তথ্য সম্পূর্ণ সুরক্ষিত।"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text(s.memberSearchHint) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("public_member_search_input")
+                )
+            }
+            if (filtered.isEmpty()) {
+                item {
+                    EmptyStateView(
+                        icon = Icons.Outlined.Groups,
+                        title = if (query.isBlank()) s.noMembersYet else s.noMembersMatch,
+                        subtitle = if (lang == AppLanguage.EN) "No public member profiles found." else "কোনো সদস্যের তথ্য পাওয়া যায়নি।"
+                    )
+                }
+            } else {
+                items(filtered, key = { it.memberId.ifBlank { it.id } }) { profile ->
+                    val rank = rankLookup[profile.memberId.ifBlank { profile.id }]
+                    Surface(
+                        onClick = { selectedProfile = profile },
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            MemberAvatar(
+                                photoBase64 = profile.photoBase64,
+                                fullName = profile.fullName,
+                                active = profile.status == "active",
+                                size = 48.dp
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = profile.fullName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${profile.designation} • ${formatDigits(profile.shareCount.toString(), lang)} ${s.sharesLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${s.totalDeposited}: ${formatMoney(profile.totalDeposited, lang)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (rank != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.EmojiEvents, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                        Text(
+                                            "#${formatDigits(rank.rank.toString(), lang)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedProfile?.let { p ->
+        val rank = rankLookup[p.memberId.ifBlank { p.id }]
+        ModalBottomSheet(
+            onDismissRequest = { selectedProfile = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MemberAvatar(photoBase64 = p.photoBase64, fullName = p.fullName, active = p.status == "active", size = 76.dp)
+                Text(p.fullName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("${p.designation} • ID: ${p.memberCode.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (rank != null) {
+                    Surface(shape = RoundedCornerShape(50.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text(
+                            text = "${s.rankLabel} #${formatDigits(rank.rank.toString(), lang)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                HorizontalDivider()
+                if (p.address.isNotBlank()) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(p.address, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (p.publicPhone.isNotBlank()) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Phone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(p.publicPhone, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(s.monthlyPayable, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatMoney(p.monthlyTarget, lang), fontWeight = FontWeight.Bold)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(s.totalDeposited, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatMoney(p.totalDeposited, lang), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        }
     }
 }
 
 @Composable
 private fun AdminMembersView(
     members: List<Member>,
+    memberPaymentSummaries: Map<String, MemberPaymentSummary>,
     onAddMemberClick: () -> Unit,
     onMemberClick: (Member) -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
     var searchQuery by remember { mutableStateOf("") }
     val filtered = remember(members, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -122,11 +359,13 @@ private fun AdminMembersView(
             it.fullName.lowercase().contains(q) ||
                 it.memberCode.lowercase().contains(q) ||
                 it.email.lowercase().contains(q) ||
-                it.phone.contains(q)
+                it.phone.contains(q) ||
+                it.nidOrBirthReg.lowercase().contains(q)
         }
     }
 
     val totalMemberDeposits = remember(members) { members.sumOf { it.totalDeposited } }
+    val totalShares = remember(members) { members.sumOf { it.effectiveShareCount } }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -140,12 +379,18 @@ private fun AdminMembersView(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "সদস্য ব্যবস্থাপনা",
+                            text = s.membersTitle,
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        val countStr = formatDigits(members.size.toString(), lang)
+                        val sharesStr = formatDigits(totalShares.toString(), lang)
                         Text(
-                            text = "মোট ${toBengaliDigits(members.size.toString())} জন সদস্য • মোট জমা ${formatTaka(totalMemberDeposits)}",
+                            text = if (lang == AppLanguage.EN) {
+                                "$countStr members • $sharesStr shares • ${formatMoney(totalMemberDeposits, lang)}"
+                            } else {
+                                "মোট $countStr জন সদস্য • $sharesStr টি শেয়ার • ${formatMoney(totalMemberDeposits, lang)}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -156,7 +401,7 @@ private fun AdminMembersView(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("নাম, কোড বা ইমেইল খুঁজুন...") },
+                        placeholder = { Text(s.memberSearchHint) },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         shape = RoundedCornerShape(16.dp),
                         singleLine = true,
@@ -170,15 +415,21 @@ private fun AdminMembersView(
                     item {
                         EmptyStateView(
                             icon = Icons.Outlined.Groups,
-                            title = if (members.isEmpty()) "এখনো কোনো সদস্য নেই" else "মিল পাওয়া যায়নি",
-                            subtitle = if (members.isEmpty()) "নিচের বোতামে ট্যাপ করে আপনার সমিতির প্রথম সদস্য যুক্ত করুন।"
-                            else "অন্য নাম বা ইমেইল দিয়ে চেষ্টা করুন।"
+                            title = if (members.isEmpty()) s.noMembersYet else s.noMembersMatch,
+                            subtitle = if (lang == AppLanguage.EN) {
+                                if (members.isEmpty()) "Tap the button below to add your first member."
+                                else "Try a different name, code, NID, or email."
+                            } else {
+                                if (members.isEmpty()) "নিচের বোতামে ট্যাপ করে আপনার সমিতির প্রথম সদস্য যুক্ত করুন।"
+                                else "অন্য নাম, NID বা ইমেইল দিয়ে চেষ্টা করুন।"
+                            }
                         )
                     }
                 } else {
                     items(filtered, key = { it.id }) { member ->
                         MemberCard(
                             member = member,
+                            paymentSummary = memberPaymentSummaries[member.id],
                             onClick = { onMemberClick(member) }
                         )
                     }
@@ -195,7 +446,7 @@ private fun AdminMembersView(
                 .padding(20.dp)
                 .testTag("add_member_fab")
         ) {
-            Icon(Icons.Rounded.PersonAdd, contentDescription = "নতুন সদস্য যুক্ত করুন")
+            Icon(Icons.Rounded.PersonAdd, contentDescription = s.addMemberTitle)
         }
     }
 }
@@ -203,8 +454,13 @@ private fun AdminMembersView(
 @Composable
 private fun MemberOwnAccountView(
     ownMember: Member?,
+    ownPaymentSummary: MemberPaymentSummary?,
     transactions: List<LedgerTransaction>
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
+    var previewDoc by remember { mutableStateOf(false) }
+
     val myTransactions = remember(transactions, ownMember) {
         if (ownMember == null) emptyList()
         else transactions.filter {
@@ -223,7 +479,7 @@ private fun MemberOwnAccountView(
         ) {
             item {
                 Text(
-                    text = "আমার হিসাব",
+                    text = s.myAccountTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -235,8 +491,9 @@ private fun MemberOwnAccountView(
                 item {
                     EmptyStateView(
                         icon = Icons.Outlined.Groups,
-                        title = "সদস্য প্রোফাইল পাওয়া যায়নি",
-                        subtitle = "অ্যাডমিন আপনার প্রোফাইল যুক্ত করলে এখানে সব তথ্য দেখা যাবে।"
+                        title = if (lang == AppLanguage.EN) "Member profile not found" else "সদস্য প্রোফাইল পাওয়া যায়নি",
+                        subtitle = if (lang == AppLanguage.EN) "Once the admin links your email, your shares and deposits appear here."
+                        else "অ্যাডমিন আপনার প্রোফাইল যুক্ত করলে এখানে সব তথ্য দেখা যাবে।"
                     )
                 }
             } else {
@@ -248,7 +505,7 @@ private fun MemberOwnAccountView(
                             .clip(RoundedCornerShape(26.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFF0A4A38), Color(0xFF0D5C46), Color(0xFF17795C))
+                                    listOf(HeroObsidianStart, HeroObsidianMid, HeroObsidianEnd)
                                 )
                             )
                             .padding(22.dp)
@@ -266,18 +523,18 @@ private fun MemberOwnAccountView(
                                     Text(
                                         text = ownMember.memberCode,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = Color(0xFFFFE59A),
+                                        color = HeroChampagne,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                     )
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(50.dp),
-                                    color = if (ownMember.activeStatus) Color(0xFF28A776).copy(alpha = 0.35f)
-                                    else Color(0xFFE55B55).copy(alpha = 0.35f)
+                                    color = if (ownMember.activeStatus) HeroMintMuted.copy(alpha = 0.25f)
+                                    else HeroRoseMuted.copy(alpha = 0.25f)
                                 ) {
                                     Text(
-                                        text = if (ownMember.activeStatus) "সক্রিয় সদস্য" else "নিষ্ক্রিয়",
+                                        text = if (ownMember.activeStatus) s.activeStatus else s.inactiveStatus,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -285,17 +542,30 @@ private fun MemberOwnAccountView(
                                 }
                             }
                             Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = ownMember.fullName,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = ownMember.designation,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                MemberAvatar(
+                                    photoBase64 = ownMember.photoBase64,
+                                    fullName = ownMember.fullName,
+                                    active = ownMember.activeStatus,
+                                    size = 56.dp
+                                )
+                                Column {
+                                    Text(
+                                        text = ownMember.fullName,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${ownMember.designation} • ${formatDigits(ownMember.effectiveShareCount.toString(), lang)} ${s.sharesLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.88f)
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(18.dp))
                             HorizontalDivider(color = Color.White.copy(alpha = 0.16f))
                             Spacer(modifier = Modifier.height(14.dp))
@@ -305,12 +575,12 @@ private fun MemberOwnAccountView(
                             ) {
                                 Column {
                                     Text(
-                                        text = "মোট জমা",
+                                        text = s.totalDeposited,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.78f)
                                     )
                                     Text(
-                                        text = formatTaka(ownMember.totalDeposited),
+                                        text = formatMoney(ownMember.totalDeposited, lang),
                                         style = MaterialTheme.typography.headlineSmall,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold
@@ -318,14 +588,14 @@ private fun MemberOwnAccountView(
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "মাসিক চাঁদা",
+                                        text = s.monthlyPayable,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.78f)
                                     )
                                     Text(
-                                        text = formatTaka(ownMember.monthlyTarget),
+                                        text = formatMoney(ownMember.effectiveMonthlyTarget, lang),
                                         style = MaterialTheme.typography.titleLarge,
-                                        color = Color(0xFFFFE59A),
+                                        color = HeroChampagne,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -334,7 +604,11 @@ private fun MemberOwnAccountView(
                     }
                 }
 
-                // Contact Info
+                if (ownPaymentSummary != null) {
+                    item { PaymentAlertBanner(summary = ownPaymentSummary) }
+                }
+
+                // Contact & Document Info
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -346,11 +620,16 @@ private fun MemberOwnAccountView(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            InfoLine(Icons.Outlined.Email, "ইমেইল", ownMember.email)
-                            if (ownMember.phone.isNotBlank()) {
-                                InfoLine(Icons.Outlined.Phone, "মোবাইল", ownMember.phone)
+                            if (ownMember.email.isNotBlank()) {
+                                InfoLine(Icons.Outlined.Email, if (lang == AppLanguage.EN) "Gmail" else "Gmail ঠিকানা", ownMember.email)
                             }
-                            InfoLine(Icons.Outlined.Badge, "পদবি", ownMember.designation)
+                            if (ownMember.phone.isNotBlank()) {
+                                InfoLine(Icons.Outlined.Phone, s.phoneLabel, ownMember.phone)
+                            }
+                            if (ownMember.nidOrBirthReg.isNotBlank()) {
+                                InfoLine(Icons.Outlined.CreditCard, s.nidLabel, ownMember.nidOrBirthReg)
+                            }
+                            InfoLine(Icons.Outlined.Badge, s.designationLabel, ownMember.designation)
                             if (ownMember.note.isNotBlank()) {
                                 HorizontalDivider()
                                 Text(
@@ -363,9 +642,19 @@ private fun MemberOwnAccountView(
                     }
                 }
 
+                if (ownMember.idDocImageBase64.isNotBlank()) {
+                    item {
+                        DocumentThumbnailCard(
+                            imageBase64 = ownMember.idDocImageBase64,
+                            title = s.idDocumentTitle,
+                            onClick = { previewDoc = true }
+                        )
+                    }
+                }
+
                 item {
                     Text(
-                        text = "আমার জমার বিবরণ",
+                        text = s.depositHistory,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -375,8 +664,9 @@ private fun MemberOwnAccountView(
                     item {
                         EmptyStateView(
                             icon = Icons.Outlined.ReceiptLong,
-                            title = "এখনো কোনো ব্যক্তিগত জমা নেই",
-                            subtitle = "অ্যাডমিন আপনার চাঁদা যুক্ত করলে এখানে দেখতে পাবেন।"
+                            title = s.noDepositHistory,
+                            subtitle = if (lang == AppLanguage.EN) "Deposits recorded by the admin will appear here."
+                            else "অ্যাডমিন আপনার সঞ্চয় যুক্ত করলে এখানে দেখতে পাবেন।"
                         )
                     }
                 } else {
@@ -385,6 +675,58 @@ private fun MemberOwnAccountView(
                     }
                 }
             }
+        }
+    }
+
+    if (previewDoc && ownMember != null && ownMember.idDocImageBase64.isNotBlank()) {
+        FullImagePreviewDialog(
+            imageBase64 = ownMember.idDocImageBase64,
+            title = s.idDocumentTitle,
+            onDismiss = { previewDoc = false }
+        )
+    }
+}
+
+@Composable
+private fun DocumentThumbnailCard(
+    imageBase64: String,
+    title: String,
+    onClick: () -> Unit
+) {
+    val s = LocalAppStrings.current
+    val bitmap = remember(imageBase64) { decodeBase64ToBitmap(imageBase64) }
+    if (bitmap == null) return
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("id_doc_preview_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = s.tapToViewFull,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
         }
     }
 }
@@ -418,14 +760,18 @@ private fun InfoLine(icon: ImageVector, label: String, value: String) {
 @Composable
 fun MemberDetailSheet(
     member: Member,
+    paymentSummary: MemberPaymentSummary?,
     transactions: List<LedgerTransaction>,
     onDismiss: () -> Unit,
     onEditClick: (Member) -> Unit,
-    onAddDepositClick: (Member) -> Unit,
+    onAddDepositClick: (Member, MemberPaymentSummary?) -> Unit,
     onDeleteClick: (Member) -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var previewDoc by remember { mutableStateOf(false) }
 
     val memberTxs = remember(transactions, member) {
         transactions.filter {
@@ -450,20 +796,12 @@ fun MemberDetailSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = member.fullName.firstOrNull()?.toString() ?: "স",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                MemberAvatar(
+                    photoBase64 = member.photoBase64,
+                    fullName = member.fullName,
+                    active = member.activeStatus,
+                    size = 56.dp
+                )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -482,7 +820,7 @@ fun MemberDetailSheet(
                     color = if (member.activeStatus) JadeTertiaryContainer else ExpenseContainer
                 ) {
                     Text(
-                        text = if (member.activeStatus) "সক্রিয়" else "নিষ্ক্রিয়",
+                        text = if (member.activeStatus) s.activeStatus else s.inactiveStatus,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (member.activeStatus) JadeTertiary else ExpenseCrimson,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -502,18 +840,22 @@ fun MemberDetailSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Text("মোট জমা", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(s.totalDeposited, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            formatTaka(member.totalDeposited),
+                            formatMoney(member.totalDeposited, lang),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("মাসিক চাঁদা", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            formatTaka(member.monthlyTarget),
+                            "${formatDigits(member.effectiveShareCount.toString(), lang)} ${s.sharesLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "${formatMoney(member.effectiveMonthlyTarget, lang)} / ${if (lang == AppLanguage.EN) "mo" else "মাস"}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -521,18 +863,35 @@ fun MemberDetailSheet(
                 }
             }
 
+            if (paymentSummary != null && member.activeStatus) {
+                PaymentAlertBanner(summary = paymentSummary)
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InfoLine(Icons.Outlined.Email, "Google লগইন ইমেইল", member.email)
+                if (member.email.isNotBlank()) {
+                    InfoLine(Icons.Outlined.Email, s.googleEmailLabel, member.email)
+                }
                 if (member.phone.isNotBlank()) {
-                    InfoLine(Icons.Outlined.Phone, "ফোন নম্বর", member.phone)
+                    InfoLine(Icons.Outlined.Phone, s.phoneLabel, member.phone)
+                }
+                if (member.nidOrBirthReg.isNotBlank()) {
+                    InfoLine(Icons.Outlined.CreditCard, s.nidLabel, member.nidOrBirthReg)
                 }
                 if (member.note.isNotBlank()) {
                     Text(
-                        text = "নোট: ${member.note}",
+                        text = member.note,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            if (member.idDocImageBase64.isNotBlank()) {
+                DocumentThumbnailCard(
+                    imageBase64 = member.idDocImageBase64,
+                    title = s.idDocumentTitle,
+                    onClick = { previewDoc = true }
+                )
             }
 
             Row(
@@ -540,7 +899,7 @@ fun MemberDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = { onAddDepositClick(member) },
+                    onClick = { onAddDepositClick(member, paymentSummary) },
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -549,7 +908,7 @@ fun MemberDetailSheet(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("জমা তুলুন")
+                    Text(s.recordDepositBtn)
                 }
                 OutlinedButton(
                     onClick = { onEditClick(member) },
@@ -560,7 +919,7 @@ fun MemberDetailSheet(
                 ) {
                     Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("সম্পাদনা")
+                    Text(s.edit)
                 }
                 IconButton(
                     onClick = { showDeleteConfirm = true },
@@ -568,7 +927,7 @@ fun MemberDetailSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "সদস্য মুছে ফেলুন",
+                        contentDescription = s.delete,
                         tint = MaterialTheme.colorScheme.error
                     )
                 }
@@ -576,14 +935,14 @@ fun MemberDetailSheet(
 
             HorizontalDivider()
             Text(
-                text = "জমার ইতিহাস (${toBengaliDigits(memberTxs.size.toString())})",
+                text = "${s.depositHistory} (${formatDigits(memberTxs.size.toString(), lang)})",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
 
             if (memberTxs.isEmpty()) {
                 Text(
-                    text = "এখনো কোনো জমা রেকর্ড করা হয়নি।",
+                    text = s.noDepositHistory,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -597,13 +956,22 @@ fun MemberDetailSheet(
 
     if (showDeleteConfirm) {
         ConfirmDeleteDialog(
-            title = "সদস্য মুছে ফেলবেন?",
-            message = "‘${member.fullName}’-কে তালিকা থেকে মুছে ফেললে তিনি আর লগইন করে সমিতির হিসাব দেখতে পারবেন না।",
+            title = if (lang == AppLanguage.EN) "Delete member?" else "সদস্য মুছে ফেলবেন?",
+            message = if (lang == AppLanguage.EN) "Removing '${member.fullName}' revokes their access to society records."
+            else "‘${member.fullName}’-কে তালিকা থেকে মুছে ফেললে তিনি আর লগইন করে সমিতির হিসাব দেখতে পারবেন না।",
             onConfirm = {
                 showDeleteConfirm = false
                 onDeleteClick(member)
             },
             onDismiss = { showDeleteConfirm = false }
+        )
+    }
+
+    if (previewDoc && member.idDocImageBase64.isNotBlank()) {
+        FullImagePreviewDialog(
+            imageBase64 = member.idDocImageBase64,
+            title = s.idDocumentTitle,
+            onDismiss = { previewDoc = false }
         )
     }
 }
@@ -621,24 +989,72 @@ fun MemberEditorSheet(
         email: String,
         phone: String,
         designation: String,
-        monthlyTarget: Long,
+        shareCount: Long,
         totalDeposited: Long,
+        nidOrBirthReg: String,
+        idDocImageBase64: String,
+        photoBase64: String,
         status: String,
         note: String
     ) -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     var memberCode by remember(existingMember) { mutableStateOf(existingMember?.memberCode ?: suggestedCode) }
     var fullName by remember(existingMember) { mutableStateOf(existingMember?.fullName.orEmpty()) }
     var email by remember(existingMember) { mutableStateOf(existingMember?.email.orEmpty()) }
     var phone by remember(existingMember) { mutableStateOf(existingMember?.phone.orEmpty()) }
     var designation by remember(existingMember) { mutableStateOf(existingMember?.designation ?: "সদস্য") }
-    var monthlyTargetText by remember(existingMember) { mutableStateOf(existingMember?.monthlyTarget?.toString() ?: "1000") }
+    var shareCount by remember(existingMember) { mutableLongStateOf(existingMember?.effectiveShareCount ?: 1L) }
     var totalDepositedText by remember(existingMember) { mutableStateOf(existingMember?.totalDeposited?.toString() ?: "0") }
+    var nidOrBirthReg by remember(existingMember) { mutableStateOf(existingMember?.nidOrBirthReg.orEmpty()) }
+    var photoBase64 by remember(existingMember) { mutableStateOf(existingMember?.photoBase64.orEmpty()) }
+    var idDocBase64 by remember(existingMember) { mutableStateOf(existingMember?.idDocImageBase64.orEmpty()) }
     var status by remember(existingMember) { mutableStateOf(existingMember?.status ?: "active") }
     var note by remember(existingMember) { mutableStateOf(existingMember?.note.orEmpty()) }
     var desigExpanded by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var isProcessingPhoto by remember { mutableStateOf(false) }
+    var isProcessingDoc by remember { mutableStateOf(false) }
+
+    val profilePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isProcessingPhoto = true
+                val res = withContext(Dispatchers.IO) {
+                    encodeImageUriToBase64(context, uri, maxDim = 200, maxBytes = 95_000, maxBase64Len = 135_000)
+                }
+                isProcessingPhoto = false
+                res.onSuccess { photoBase64 = it; validationError = null }
+                    .onFailure { validationError = it.localizedMessage }
+            }
+        }
+    }
+
+    val idDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isProcessingDoc = true
+                val res = withContext(Dispatchers.IO) {
+                    encodeImageUriToBase64(context, uri, maxDim = 720, maxBytes = 190_000, maxBase64Len = 270_000)
+                }
+                isProcessingDoc = false
+                res.onSuccess { idDocBase64 = it; validationError = null }
+                    .onFailure { validationError = it.localizedMessage }
+            }
+        }
+    }
+
+    val computedMonthly = shareCount * SHARE_UNIT_PRICE
+    val idDocBitmap = remember(idDocBase64) { decodeBase64ToBitmap(idDocBase64) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -654,23 +1070,67 @@ fun MemberEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (existingMember == null) "নতুন সদস্য যুক্ত করুন" else "সদস্যের তথ্য সম্পাদনা",
+                text = if (existingMember == null) s.addMemberTitle else s.editMemberTitle,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
+
+            // Profile Photo Uploader
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                MemberAvatar(
+                    photoBase64 = photoBase64,
+                    fullName = fullName.ifBlank { "S" },
+                    active = true,
+                    size = 68.dp
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            profilePhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !isProcessingPhoto,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("upload_member_photo_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (isProcessingPhoto) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (photoBase64.isBlank()) s.uploadProfilePhoto else s.changeProfilePhoto)
+                    }
+                    if (photoBase64.isNotBlank()) {
+                        TextButton(onClick = { photoBase64 = "" }) {
+                            Text(
+                                if (lang == AppLanguage.EN) "Remove photo" else "ছবি সরান",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = memberCode,
                     onValueChange = { memberCode = it },
-                    label = { Text("সদস্য কোড") },
+                    label = { Text(s.memberCodeLabel) },
                     singleLine = true,
                     modifier = Modifier.weight(0.4f)
                 )
                 OutlinedTextField(
                     value = fullName,
                     onValueChange = { fullName = it },
-                    label = { Text("পুরো নাম *") },
+                    label = { Text(s.fullNameLabel) },
                     singleLine = true,
                     modifier = Modifier
                         .weight(0.6f)
@@ -681,10 +1141,19 @@ fun MemberEditorSheet(
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
-                label = { Text("Google ইমেইল * (লগইনের জন্য)") },
+                label = { Text(if (lang == AppLanguage.EN) "Gmail Address" else "Gmail ঠিকানা") },
                 placeholder = { Text("example@gmail.com") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                 singleLine = true,
+                supportingText = {
+                    Text(
+                        if (lang == AppLanguage.EN) {
+                            "Provide Gmail or Mobile (at least one). Duplicates are blocked."
+                        } else {
+                            "Gmail অথবা মোবাইল নম্বর — অন্তত একটি দিন (ডুপ্লিকেট গ্রহণযোগ্য নয়)।"
+                        }
+                    )
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("member_email_input")
@@ -694,7 +1163,8 @@ fun MemberEditorSheet(
                 OutlinedTextField(
                     value = phone,
                     onValueChange = { phone = it },
-                    label = { Text("মোবাইল নম্বর") },
+                    label = { Text(s.phoneLabel) },
+                    placeholder = { Text("01XXXXXXXXX") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -708,7 +1178,7 @@ fun MemberEditorSheet(
                     OutlinedTextField(
                         value = designation,
                         onValueChange = { designation = it },
-                        label = { Text("পদবি") },
+                        label = { Text(s.designationLabel) },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = desigExpanded) },
                         singleLine = true,
                         modifier = Modifier
@@ -732,23 +1202,175 @@ fun MemberEditorSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = monthlyTargetText,
-                    onValueChange = { s -> monthlyTargetText = s.filter { it.isDigit() } },
-                    label = { Text("মাসিক চাঁদা (৳)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = totalDepositedText,
-                    onValueChange = { s -> totalDepositedText = s.filter { it.isDigit() } },
-                    label = { Text("মোট জমা (৳)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
+            // Share Count Selector (Fixed 2,000 BDT per share)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = s.sharesLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = s.shareUnitNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { if (shareCount > 1L) shareCount-- },
+                                modifier = Modifier.testTag("share_decrement_button")
+                            ) {
+                                Icon(Icons.Rounded.Remove, contentDescription = "Decrease shares")
+                            }
+                            Text(
+                                text = formatDigits(shareCount.toString(), lang),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                            IconButton(
+                                onClick = { if (shareCount < 500L) shareCount++ },
+                                modifier = Modifier.testTag("share_increment_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Increase shares")
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(1L, 2L, 3L, 4L, 5L, 10L).forEach { count ->
+                            FilterChip(
+                                selected = shareCount == count,
+                                onClick = { shareCount = count },
+                                label = { Text("${formatDigits(count.toString(), lang)} ${s.sharesLabel}") },
+                                modifier = Modifier.testTag("share_chip_$count")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = s.monthlyPayable,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "${formatDigits(shareCount.toString(), lang)} × ${formatMoney(SHARE_UNIT_PRICE, lang)} = ${formatMoney(computedMonthly, lang)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = totalDepositedText,
+                onValueChange = { str -> totalDepositedText = str.filter { it.isDigit() } },
+                label = { Text("${s.totalDeposited} (৳)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // NID / Birth Registration Number + Document Image
+            OutlinedTextField(
+                value = nidOrBirthReg,
+                onValueChange = { nidOrBirthReg = it.take(40) },
+                label = { Text(s.nidLabel) },
+                leadingIcon = { Icon(Icons.Outlined.CreditCard, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("member_nid_input")
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (idDocBitmap != null) {
+                        Image(
+                            bitmap = idDocBitmap.asImageBitmap(),
+                            contentDescription = s.idDocumentTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                idDocPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !isProcessingDoc,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("upload_id_doc_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (isProcessingDoc) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (idDocBase64.isBlank()) s.uploadIdPhoto else s.changeIdPhoto)
+                        }
+                        if (idDocBase64.isNotBlank()) {
+                            IconButton(onClick = { idDocBase64 = "" }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = s.delete,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -756,18 +1378,18 @@ fun MemberEditorSheet(
                     selected = status == "active",
                     onClick = { status = "active" },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                ) { Text("সক্রিয়") }
+                ) { Text(s.activeStatus) }
                 SegmentedButton(
                     selected = status == "inactive",
                     onClick = { status = "inactive" },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                ) { Text("নিষ্ক্রিয়") }
+                ) { Text(s.inactiveStatus) }
             }
 
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
-                label = { Text("নোট (ঐচ্ছিক)") },
+                label = { Text(s.noteLabel) },
                 maxLines = 2,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -790,16 +1412,25 @@ fun MemberEditorSheet(
                         .weight(1f)
                         .height(50.dp),
                     shape = RoundedCornerShape(14.dp)
-                ) { Text("বাতিল") }
+                ) { Text(s.cancel) }
 
                 Button(
                     onClick = {
-                        val cleanEmail = email.trim().lowercase()
-                        val validEmail = Regex("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$").matches(cleanEmail)
+                        val cleanEmail = ContactNormalizer.normalizeEmail(email)
+                        val cleanPhoneKey = ContactNormalizer.normalizePhoneKey(phone)
+                        val validEmail = cleanEmail.isEmpty() || ContactNormalizer.isValidEmail(cleanEmail)
+                        val validPhone = cleanPhoneKey.isEmpty() || ContactNormalizer.isValidPhoneKey(cleanPhoneKey)
                         when {
-                            memberCode.isBlank() -> validationError = "সদস্য কোড দিন।"
-                            fullName.trim().length < 2 -> validationError = "সদস্যের পুরো নাম লিখুন।"
-                            !validEmail -> validationError = "সঠিক Google ইমেইল ঠিকানা দিন।"
+                            memberCode.isBlank() -> validationError = if (lang == AppLanguage.EN) "Enter member code." else "সদস্য কোড দিন।"
+                            fullName.trim().length < 2 -> validationError = if (lang == AppLanguage.EN) "Enter full name." else "সদস্যের পুরো নাম লিখুন।"
+                            cleanEmail.isEmpty() && cleanPhoneKey.isEmpty() ->
+                                validationError = if (lang == AppLanguage.EN) {
+                                    "Enter at least a Gmail address or a Mobile number."
+                                } else {
+                                    "Gmail অথবা মোবাইল নম্বর — অন্তত একটি অবশ্যই দিন।"
+                                }
+                            !validEmail -> validationError = if (lang == AppLanguage.EN) "Enter a valid Gmail address." else "সঠিক Gmail ঠিকানা দিন।"
+                            !validPhone -> validationError = if (lang == AppLanguage.EN) "Enter a valid mobile number (10–15 digits)." else "সঠিক মোবাইল নম্বর দিন (১০–১৫ ডিজিট)।"
                             else -> {
                                 validationError = null
                                 onSave(
@@ -808,15 +1439,18 @@ fun MemberEditorSheet(
                                     cleanEmail,
                                     phone.trim(),
                                     designation.trim().ifBlank { "সদস্য" },
-                                    monthlyTargetText.toLongOrNull() ?: 0L,
+                                    shareCount,
                                     totalDepositedText.toLongOrNull() ?: 0L,
+                                    nidOrBirthReg.trim(),
+                                    idDocBase64,
+                                    photoBase64,
                                     status,
                                     note.trim()
                                 )
                             }
                         }
                     },
-                    enabled = !isBusy,
+                    enabled = !isBusy && !isProcessingPhoto && !isProcessingDoc,
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)
@@ -830,7 +1464,7 @@ fun MemberEditorSheet(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        Text(if (existingMember == null) "সদস্য যোগ করুন" else "আপডেট করুন")
+                        Text(if (existingMember == null) s.addMemberBtn else s.update)
                     }
                 }
             }

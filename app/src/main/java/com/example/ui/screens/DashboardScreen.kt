@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,10 +25,12 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.HowToVote
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,190 +49,418 @@ import androidx.compose.ui.unit.dp
 import com.example.data.FundSummary
 import com.example.data.LedgerTransaction
 import com.example.data.Member
+import com.example.data.MemberPaymentSummary
+import com.example.data.MonthlyPaymentStatus
 import com.example.data.Poll
+import com.example.data.PollVote
 import com.example.data.SocietySettings
-import com.example.data.formatTaka
-import com.example.data.toBengaliDigits
+import com.example.data.formatDigits
+import com.example.data.formatMoney
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.HomeWork
+import androidx.compose.material.icons.rounded.TrendingDown
+import com.example.data.ProposedInvestment
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
+import com.example.ui.components.AnimatedHeaderDivider
 import com.example.ui.components.EmptyStateView
-import com.example.ui.components.FundSummaryHeroCard
-import com.example.ui.components.ReadOnlyNoticeBanner
+import com.example.ui.components.FundManagementDashboardCard
+import com.example.ui.components.MemberAvatar
+import com.example.ui.components.PaymentAlertBanner
 import com.example.ui.components.SocietyLogoAvatar
+import com.example.ui.components.StaggeredEntrance
 import com.example.ui.components.TransactionRowCard
+import com.example.ui.components.pressBounce
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.ExpenseContainer
+import com.example.ui.theme.ExpenseCrimson
+import com.example.ui.theme.LocalAppColors
+import com.example.ui.theme.PodiumGoldBright
+import com.example.ui.theme.PodiumGoldDeep
 
 @Composable
 fun DashboardScreen(
     settings: SocietySettings,
     isAdmin: Boolean,
+    currentUserId: String,
     ownMember: Member?,
+    ownPaymentSummary: MemberPaymentSummary?,
     members: List<Member>,
+    memberPaymentSummaries: Map<String, MemberPaymentSummary>,
     transactions: List<LedgerTransaction>,
     fundSummary: FundSummary,
     polls: List<Poll>,
+    pollVotesMap: Map<String, List<PollVote>>,
+    proposedInvestments: List<ProposedInvestment> = emptyList(),
+    pendingApprovalCount: Int = 0,
+    pendingPaymentCount: Int = 0,
+    onOpenApprovals: () -> Unit = {},
+    onOpenRules: () -> Unit = {},
+    onOpenRanking: () -> Unit = {},
+    onOpenInvestments: () -> Unit = {},
+    onOpenProposedInvestments: () -> Unit = {},
+    onToggleLanguage: () -> Unit,
     onOpenSettings: () -> Unit,
     onNavigateToLedger: () -> Unit,
     onNavigateToMembers: () -> Unit,
+    onNavigateToPayment: () -> Unit = {},
     onNavigateToPolls: () -> Unit,
     onQuickAddIncome: () -> Unit,
+    onQuickAddExpense: () -> Unit,
+    onEditFundSummary: () -> Unit,
     onQuickAddMember: () -> Unit,
     onQuickCreatePoll: () -> Unit,
+    onVoteClick: (pollId: String, optionIndex: Int) -> Unit,
     onTransactionClick: (LedgerTransaction) -> Unit
 ) {
-    val activePollsCount = polls.count { it.activeStatus }
+    val s = LocalAppStrings.current
+    val appColors = LocalAppColors.current
+    val lang = s.language
+    val activePolls = polls.filter { it.activeStatus }
     val activeMembersCount = members.count { it.activeStatus }
+    val overdueCount = members.count { m ->
+        m.activeStatus && memberPaymentSummaries[m.id]?.status == MonthlyPaymentStatus.OVERDUE_FINE
+    }
+    val listState = rememberLazyListState()
+    val scrollProgress by remember {
+        derivedStateOf {
+            val totalOffset = (listState.firstVisibleItemIndex * 240) + listState.firstVisibleItemScrollOffset
+            (totalOffset / 420f).coerceIn(0f, 1f)
+        }
+    }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Standalone Branded Header (#8): Left Logo/Photo -> Settings; Center App Name + Designation (NO slogan); Right Rules
+        Box(
             modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
         ) {
-            // Branded Header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!isAdmin && ownMember != null && ownMember.photoBase64.isNotBlank()) {
+                    MemberAvatar(
+                        photoBase64 = ownMember.photoBase64,
+                        fullName = ownMember.fullName,
+                        active = true,
+                        size = 46.dp,
+                        modifier = Modifier
+                            .pressBounce()
+                            .clickable(onClick = onOpenSettings)
+                            .testTag("open_settings_button")
+                    )
+                } else {
                     SocietyLogoAvatar(
                         logoBase64 = settings.logoBase64,
                         contentDescription = settings.societyName,
-                        size = 48.dp,
-                        modifier = Modifier.clickable(onClick = onOpenSettings)
+                        size = 46.dp,
+                        modifier = Modifier
+                            .pressBounce()
+                            .clickable(onClick = onOpenSettings)
+                            .testTag("open_settings_button")
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = settings.societyName.ifBlank { "SICS" },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = settings.societyName.ifBlank { "SICS" },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isAdmin) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (isAdmin) MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (isAdmin) MaterialTheme.colorScheme.secondaryContainer
-                                else MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = if (isAdmin) "অ্যাডমিন" else "সদস্য",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isAdmin) MaterialTheme.colorScheme.onSecondaryContainer
-                                    else MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (settings.tagline.isNotBlank()) {
-                                Text(
-                                    text = settings.tagline,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                    ) {
+                        Text(
+                            text = if (isAdmin) s.adminBadge else (ownMember?.designation?.ifBlank { s.memberBadge } ?: s.memberBadge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isAdmin) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("open_settings_button")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                // Top-right Rules button
+                Surface(
+                    onClick = onOpenRules,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .pressBounce()
+                        .testTag("home_rules_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "সেটিংস ও লোগো",
-                            tint = MaterialTheme.colorScheme.onSurface
+                            imageVector = Icons.Rounded.Gavel,
+                            contentDescription = s.rulesShort,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = s.rulesShort,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
             }
+        }
 
-            if (!isAdmin) {
-                item {
-                    ReadOnlyNoticeBanner()
-                }
-            }
+        // Scroll-reactive Highlighted Gradient Divider (#8) — distinct element separated from main content
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedHeaderDivider(
+                scrollProgress = scrollProgress,
+                modifier = Modifier.widthIn(max = 760.dp),
+                thickness = 3.dp
+            )
+        }
 
-            // Hero Fund Balance Card
-            item {
-                FundSummaryHeroCard(
-                    summary = fundSummary,
-                    title = "সমিতির বর্তমান তহবিল",
-                    subtitle = "${toBengaliDigits((fundSummary.incomeCount + fundSummary.expenseCount).toString())} টি এন্ট্রি"
-                )
-            }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 56.dp, bottom = 104.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
 
-            // Personal deposit highlight for Member
-            if (!isAdmin && ownMember != null) {
+            if (isAdmin && pendingApprovalCount > 0) {
                 item {
                     Surface(
+                        onClick = onOpenApprovals,
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onNavigateToMembers),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                            .testTag("admin_pending_approvals_banner")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (lang == AppLanguage.EN) {
+                                        "$pendingApprovalCount Pending Login Request(s)"
+                                    } else {
+                                        "${formatDigits(pendingApprovalCount.toString(), lang)} টি লগইন অনুমোদন অপেক্ষমাণ"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = if (lang == AppLanguage.EN) {
+                                        "Tap to review and approve or reject."
+                                    } else {
+                                        "যাচাই করে অনুমোদন বা বাতিল করতে ট্যাপ করুন।"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isAdmin && pendingPaymentCount > 0) {
+                item {
+                    Surface(
+                        onClick = onNavigateToPayment,
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_pending_payments_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Savings,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "আপনার মোট জমা (${ownMember.memberCode})",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = formatTaka(ownMember.totalDeposited),
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = "মাসিক চাঁদা",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = formatTaka(ownMember.monthlyTarget),
+                                    text = if (lang == AppLanguage.EN) {
+                                        "$pendingPaymentCount Payment Proof(s) to Verify"
+                                    } else {
+                                        "${formatDigits(pendingPaymentCount.toString(), lang)} টি পেমেন্ট যাচাই অপেক্ষমাণ"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = if (lang == AppLanguage.EN) {
+                                        "Tap to approve and update member dues automatically."
+                                    } else {
+                                        "অনুমোদন করলে সদস্যের বকেয়া স্বয়ংক্রিয়ভাবে আপডেট হবে।"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
                                 )
                             }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }
             }
 
-            // Admin Quick Action Grid
+            // Due-only alert for Member (#28): hide once paid & approved!
+            // Read-only notice banner removed from Member home (#23A).
+            if (!isAdmin && ownPaymentSummary != null && ownPaymentSummary.status != MonthlyPaymentStatus.PAID) {
+                item {
+                    PaymentAlertBanner(
+                        summary = ownPaymentSummary,
+                        modifier = Modifier.clickable(onClick = onNavigateToPayment)
+                    )
+                }
+            }
+
+            // Member homepage active poll banner (ONLY shown when Admin has published an active poll!)
+            if (!isAdmin && activePolls.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = s.newActivePollBadge,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        TextButton(onClick = onNavigateToPolls) {
+                            Text(s.viewAll)
+                        }
+                    }
+                }
+                items(activePolls, key = { "home_poll_${it.id}" }) { poll ->
+                    PollCard(
+                        poll = poll,
+                        votes = pollVotesMap[poll.id].orEmpty(),
+                        currentUserId = currentUserId,
+                        isAdmin = false,
+                        compact = true,
+                        onVoteClick = { idx -> onVoteClick(poll.id, idx) },
+                        onToggleStatus = {},
+                        onDeleteClick = {}
+                    )
+                }
+            }
+
+            // Hero Fund Management Dashboard Card (#1: Current Fund big top, Current Investments in 3rd lower tile — NO duplication!)
+            item {
+                StaggeredEntrance(index = 0) {
+                    FundManagementDashboardCard(
+                        summary = fundSummary,
+                        isAdmin = isAdmin,
+                        onAddDepositClick = onQuickAddIncome,
+                        onAddExpenseClick = onQuickAddExpense,
+                        onEditFundClick = onEditFundSummary,
+                        onViewHistoryClick = onNavigateToLedger,
+                        onOpenInvestmentsClick = onOpenInvestments
+                    )
+                }
+            }
+
+            // Admin Quick Action Grid — always includes crisp "Poll" menu button (#5!)
             if (isAdmin) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "দ্রুত কাজ",
+                            text = s.quickActions,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -241,7 +470,8 @@ fun DashboardScreen(
                         ) {
                             QuickActionTile(
                                 icon = Icons.Rounded.Add,
-                                label = "আয়-ব্যয়",
+                                label = s.quickAddLedger,
+                                accentColor = appColors.success,
                                 onClick = onQuickAddIncome,
                                 modifier = Modifier
                                     .weight(1f)
@@ -249,7 +479,8 @@ fun DashboardScreen(
                             )
                             QuickActionTile(
                                 icon = Icons.Rounded.PersonAdd,
-                                label = "নতুন সদস্য",
+                                label = s.quickAddMember,
+                                accentColor = MaterialTheme.colorScheme.primary,
                                 onClick = onQuickAddMember,
                                 modifier = Modifier
                                     .weight(1f)
@@ -257,47 +488,62 @@ fun DashboardScreen(
                             )
                             QuickActionTile(
                                 icon = Icons.Rounded.Poll,
-                                label = "নতুন পোল",
-                                onClick = onQuickCreatePoll,
+                                label = "Poll",
+                                accentColor = appColors.info,
+                                onClick = onNavigateToPolls,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("quick_create_poll")
+                                    .testTag("quick_open_polls")
                             )
                         }
                     }
                 }
             }
 
-            // Summary Stat Cards
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (isAdmin) {
-                        DashboardStatCard(
-                            icon = Icons.Outlined.Groups,
-                            value = toBengaliDigits(activeMembersCount.toString()),
-                            label = "সক্রিয় সদস্য",
-                            onClick = onNavigateToMembers,
-                            modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        DashboardStatCard(
-                            icon = Icons.Outlined.ReceiptLong,
-                            value = toBengaliDigits(transactions.size.toString()),
-                            label = "মোট লেনদেন",
-                            onClick = onNavigateToLedger,
-                            modifier = Modifier.weight(1f)
-                        )
+            // Summary Stat Cards (Total Transactions moved to Ledger #23D!)
+            if (isAdmin || activePolls.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (isAdmin) {
+                            DashboardStatCard(
+                                icon = Icons.Outlined.Groups,
+                                value = formatDigits(activeMembersCount.toString(), lang),
+                                label = s.activeMembers,
+                                onClick = onNavigateToMembers,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (overdueCount > 0) {
+                                DashboardStatCard(
+                                    icon = Icons.Rounded.WarningAmber,
+                                    value = formatDigits(overdueCount.toString(), lang),
+                                    label = s.overdueCountLabel,
+                                    iconContainerColor = ExpenseContainer,
+                                    iconTint = ExpenseCrimson,
+                                    onClick = onNavigateToMembers,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                DashboardStatCard(
+                                    icon = Icons.Outlined.HowToVote,
+                                    value = formatDigits(activePolls.size.toString(), lang),
+                                    label = s.activePolls,
+                                    onClick = onNavigateToPolls,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else if (activePolls.isNotEmpty()) {
+                            DashboardStatCard(
+                                icon = Icons.Outlined.HowToVote,
+                                value = formatDigits(activePolls.size.toString(), lang),
+                                label = s.activePolls,
+                                onClick = onNavigateToPolls,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
-                    DashboardStatCard(
-                        icon = Icons.Outlined.HowToVote,
-                        value = toBengaliDigits(activePollsCount.toString()),
-                        label = "চলমান পোল",
-                        onClick = onNavigateToPolls,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
 
@@ -309,12 +555,12 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "সাম্প্রতিক আয়-ব্যয়",
+                        text = s.recentLedger,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     TextButton(onClick = onNavigateToLedger) {
-                        Text("সব দেখুন")
+                        Text(s.viewAll)
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
@@ -329,9 +575,8 @@ fun DashboardScreen(
                 item {
                     EmptyStateView(
                         icon = Icons.Outlined.ReceiptLong,
-                        title = "এখনো কোনো হিসাব যুক্ত হয়নি",
-                        subtitle = if (isAdmin) "উপরের 'আয়-ব্যয়' বোতামে ট্যাপ করে প্রথম হিসাব লিখুন।"
-                        else "অ্যাডমিন হিসাব যুক্ত করলে এখানে দেখতে পাবেন।"
+                        title = s.noTransactionsTitle,
+                        subtitle = if (isAdmin) s.noTransactionsAdmin else s.noTransactionsMember
                     )
                 }
             } else {
@@ -339,6 +584,53 @@ fun DashboardScreen(
                     TransactionRowCard(
                         transaction = tx,
                         onClick = if (isAdmin) ({ onTransactionClick(tx) }) else null
+                    )
+                }
+            }
+
+            // Proposed Investments Preview Section at bottom of Home (#29)
+            item {
+                ProposedInvestmentsHomeSection(
+                    proposals = proposedInvestments,
+                    onOpenAll = onOpenProposedInvestments
+                )
+            }
+        }
+
+            // Top-right Floating Golden Rank Popup Button (#2) — eye-catching, non-overlapping below header divider!
+            Surface(
+                onClick = onOpenRanking,
+                shape = RoundedCornerShape(50.dp),
+                color = Color.Transparent,
+                shadowElevation = 8.dp,
+                border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 8.dp, end = 16.dp)
+                    .pressBounce(0.93f)
+                    .testTag("home_rank_button")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(
+                            Brush.linearGradient(listOf(PodiumGoldBright, PodiumGoldDeep))
+                        )
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.EmojiEvents,
+                        contentDescription = s.rankLabel,
+                        tint = Color(0xFF281B00),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (lang == AppLanguage.EN) "Rank" else "র‍্যাংক",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF281B00),
+                        letterSpacing = 0.2.sp
                     )
                 }
             }
@@ -350,38 +642,43 @@ fun DashboardScreen(
 private fun QuickActionTile(
     icon: ImageVector,
     label: String,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+            .pressBounce()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.32f)),
+        shadowElevation = 1.dp
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(accentColor.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -395,7 +692,9 @@ private fun DashboardStatCard(
     value: String,
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    iconContainerColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.secondaryContainer,
+    iconTint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.secondary
 ) {
     Surface(
         modifier = modifier.clickable(onClick = onClick),
@@ -411,13 +710,13 @@ private fun DashboardStatCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                    .background(iconContainerColor),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
+                    tint = iconTint,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -431,7 +730,9 @@ private fun DashboardStatCard(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

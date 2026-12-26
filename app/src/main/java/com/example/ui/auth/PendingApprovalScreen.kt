@@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.SocietySettings
 import com.example.ui.components.SocietyLogoAvatar
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LocalAppStrings
 
 @Composable
 fun PendingApprovalScreen(
@@ -59,6 +61,8 @@ fun PendingApprovalScreen(
     onRefreshClick: () -> Unit,
     onSignOutClick: () -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val isEn = s.language == AppLanguage.EN
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
 
@@ -120,14 +124,15 @@ fun PendingApprovalScreen(
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "অ্যাডমিনের অনুমোদনের অপেক্ষায়",
+                            text = if (isEn) "Waiting for Admin Approval" else "অ্যাডমিনের অনুমোদনের অপেক্ষায়",
                             style = MaterialTheme.typography.titleLarge,
                             textAlign = TextAlign.Center,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "এই ইমেইলটি এখনো সমিতির সদস্য তালিকায় যুক্ত করা হয়নি। অনুগ্রহ করে নিচের ইমেইলটি আপনার অ্যাডমিনকে দিন।",
+                            text = if (isEn) "This email is not linked to a member yet. Please share it with your society admin."
+                            else "এই ইমেইলটি এখনো সমিতির সদস্য তালিকায় যুক্ত করা হয়নি। অনুগ্রহ করে নিচের ইমেইলটি আপনার অ্যাডমিনকে দিন।",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -199,7 +204,7 @@ fun PendingApprovalScreen(
                                 Icon(Icons.Rounded.Refresh, contentDescription = null)
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("পুনরায় যাচাই করুন")
+                            Text(if (isEn) "Check Again" else "পুনরায় যাচাই করুন")
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -214,7 +219,7 @@ fun PendingApprovalScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("লগআউট করুন")
+                            Text(s.logout)
                         }
                     }
                 }

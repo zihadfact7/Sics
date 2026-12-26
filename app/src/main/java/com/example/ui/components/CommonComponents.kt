@@ -22,12 +22,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,26 +49,41 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.FundSummary
 import com.example.data.LedgerTransaction
 import com.example.data.Member
+import com.example.data.MemberPaymentSummary
+import com.example.data.MonthlyPaymentStatus
 import com.example.data.decodeBase64ToBitmap
-import com.example.data.formatBengaliDate
-import com.example.data.formatTaka
-import com.example.ui.theme.EmeraldPrimary
+import com.example.data.formatDigits
+import com.example.data.formatLocalizedDate
+import com.example.data.formatMoney
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.ExpenseContainer
 import com.example.ui.theme.ExpenseCrimson
 import com.example.ui.theme.GoldSecondary
+import com.example.ui.theme.HeroChampagne
+import com.example.ui.theme.HeroMintMuted
+import com.example.ui.theme.HeroObsidianEnd
+import com.example.ui.theme.HeroObsidianMid
+import com.example.ui.theme.HeroObsidianStart
+import com.example.ui.theme.HeroRoseMuted
 import com.example.ui.theme.JadeTertiary
 import com.example.ui.theme.JadeTertiaryContainer
+import com.example.ui.theme.SlateWarning
+import com.example.ui.theme.SlateWarningContainer
 
 @Composable
 fun SocietyLogoAvatar(
@@ -105,17 +126,313 @@ fun SocietyLogoAvatar(
 }
 
 @Composable
+fun MemberAvatar(
+    photoBase64: String,
+    fullName: String,
+    active: Boolean,
+    size: Dp = 46.dp,
+    modifier: Modifier = Modifier
+) {
+    val bitmap = remember(photoBase64) { decodeBase64ToBitmap(photoBase64) }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                if (active) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+            .border(
+                width = if (bitmap != null) 1.5.dp else 0.dp,
+                color = if (bitmap != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                else Color.Transparent,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = fullName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            val initial = fullName.firstOrNull()?.toString()
+            if (initial != null) {
+                Text(
+                    text = initial,
+                    style = if (size >= 60.dp) MaterialTheme.typography.headlineSmall
+                    else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (active) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Person,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(size * 0.55f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PaymentAlertBanner(
+    summary: MemberPaymentSummary,
+    modifier: Modifier = Modifier
+) {
+    val s = LocalAppStrings.current
+    val lang = s.language
+
+    val (bgBrush, borderColor, icon, iconTint, titleColor, titleText, bodyText) = when (summary.status) {
+        MonthlyPaymentStatus.DUE_OPEN -> PaymentBannerStyle(
+            bgBrush = Brush.linearGradient(listOf(HeroObsidianStart, HeroObsidianEnd)),
+            borderColor = HeroChampagne.copy(alpha = 0.45f),
+            icon = Icons.Rounded.NotificationsActive,
+            iconTint = HeroChampagne,
+            titleColor = Color.White,
+            titleText = s.paymentDueBannerTitle,
+            bodyText = s.paymentDueBannerBody
+        )
+        MonthlyPaymentStatus.WARNING -> PaymentBannerStyle(
+            bgBrush = Brush.linearGradient(listOf(Color(0xFF5E3E11), SlateWarning)),
+            borderColor = HeroChampagne.copy(alpha = 0.55f),
+            icon = Icons.Rounded.WarningAmber,
+            iconTint = Color(0xFFF3E2BC),
+            titleColor = Color.White,
+            titleText = s.paymentWarningBannerTitle,
+            bodyText = s.paymentWarningBannerBody
+        )
+        MonthlyPaymentStatus.OVERDUE_FINE -> PaymentBannerStyle(
+            bgBrush = Brush.linearGradient(listOf(Color(0xFF6B2428), ExpenseCrimson)),
+            borderColor = HeroRoseMuted.copy(alpha = 0.55f),
+            icon = Icons.Rounded.ErrorOutline,
+            iconTint = Color(0xFFF6D4D2),
+            titleColor = Color.White,
+            titleText = s.paymentOverdueBannerTitle,
+            bodyText = s.paymentOverdueBannerBody
+        )
+        MonthlyPaymentStatus.PAID -> PaymentBannerStyle(
+            bgBrush = Brush.linearGradient(listOf(JadeTertiaryContainer, JadeTertiaryContainer)),
+            borderColor = JadeTertiary.copy(alpha = 0.35f),
+            icon = Icons.Rounded.CheckCircle,
+            iconTint = JadeTertiary,
+            titleColor = JadeTertiary,
+            titleText = s.paymentPaidTitle,
+            bodyText = s.paymentPaidBody
+        )
+    }
+
+    val isPaid = summary.status == MonthlyPaymentStatus.PAID
+    val secondaryTextColor = if (isPaid) MaterialTheme.colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.9f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(bgBrush)
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 11.dp)
+            .testTag("payment_alert_banner")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isPaid) JadeTertiary.copy(alpha = 0.14f)
+                            else Color.White.copy(alpha = 0.16f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = bodyText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryTextColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!isPaid) {
+                    Text(
+                        text = formatMoney(summary.totalRemainingDue, lang),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFFF9E9BF)
+                    )
+                }
+            }
+
+            if (!isPaid) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.18f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${s.baseShareDue}: ${formatMoney(summary.baseMonthlyDue, lang)}" +
+                            if (summary.paidThisMonth > 0L) "  •  -${formatMoney(summary.paidThisMonth, lang)}" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (summary.fineAmount > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = HeroChampagne.copy(alpha = 0.22f)
+                        ) {
+                            Text(
+                                text = "+${formatMoney(summary.fineAmount, lang)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFEAB0),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = s.paidThisMonth,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JadeTertiary,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = formatMoney(summary.paidThisMonth, lang),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = JadeTertiary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class PaymentBannerStyle(
+    val bgBrush: Brush,
+    val borderColor: Color,
+    val icon: ImageVector,
+    val iconTint: Color,
+    val titleColor: Color,
+    val titleText: String,
+    val bodyText: String
+)
+
+@Composable
+private fun PaymentBreakdownRow(label: String, value: String, color: Color) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = color)
+        Text(text = value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = color)
+    }
+}
+
+@Composable
+fun FullImagePreviewDialog(
+    imageBase64: String,
+    title: String,
+    onDismiss: () -> Unit
+) {
+    val s = LocalAppStrings.current
+    val bitmap = remember(imageBase64) { decodeBase64ToBitmap(imageBase64) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_image_preview_button")
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = s.close, tint = Color.White)
+                }
+            }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.Center)
+                        .padding(vertical = 64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun FundSummaryHeroCard(
     summary: FundSummary,
-    title: String = "বর্তমান তহবিল",
+    title: String? = null,
     subtitle: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
     val gradient = Brush.linearGradient(
         colors = listOf(
-            Color(0xFF0A4A38),
-            Color(0xFF0D5C46),
-            Color(0xFF17795C)
+            HeroObsidianStart,
+            HeroObsidianMid,
+            HeroObsidianEnd
         )
     )
     Box(
@@ -125,7 +442,7 @@ fun FundSummaryHeroCard(
             .background(gradient)
             .border(
                 width = 1.dp,
-                color = GoldSecondary.copy(alpha = 0.4f),
+                color = GoldSecondary.copy(alpha = 0.35f),
                 shape = RoundedCornerShape(26.dp)
             )
             .padding(22.dp)
@@ -137,7 +454,7 @@ fun FundSummaryHeroCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = title,
+                    text = title ?: s.societyFund,
                     style = MaterialTheme.typography.titleSmall,
                     color = Color.White.copy(alpha = 0.85f)
                 )
@@ -149,7 +466,7 @@ fun FundSummaryHeroCard(
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFFE59A),
+                            color = HeroChampagne,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
@@ -157,7 +474,7 @@ fun FundSummaryHeroCard(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = formatTaka(summary.currentBalance),
+                text = formatMoney(summary.currentBalance, lang),
                 style = MaterialTheme.typography.displaySmall,
                 color = Color.White,
                 fontWeight = FontWeight.Bold
@@ -170,19 +487,19 @@ fun FundSummaryHeroCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 FundMetricPill(
-                    label = "মোট আয়",
-                    amount = formatTaka(summary.totalIncome),
+                    label = s.totalIncome,
+                    amount = formatMoney(summary.totalIncome, lang),
                     icon = Icons.Rounded.ArrowDownward,
-                    iconBg = Color(0xFF28A776).copy(alpha = 0.28f),
-                    iconTint = Color(0xFF8FF5CC),
+                    iconBg = HeroMintMuted.copy(alpha = 0.22f),
+                    iconTint = HeroMintMuted,
                     modifier = Modifier.weight(1f)
                 )
                 FundMetricPill(
-                    label = "মোট ব্যয়",
-                    amount = formatTaka(summary.totalExpense),
+                    label = s.totalExpense,
+                    amount = formatMoney(summary.totalExpense, lang),
                     icon = Icons.Rounded.ArrowUpward,
-                    iconBg = Color(0xFFE55B55).copy(alpha = 0.28f),
-                    iconTint = Color(0xFFFFB4AB),
+                    iconBg = HeroRoseMuted.copy(alpha = 0.22f),
+                    iconTint = HeroRoseMuted,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -245,6 +562,8 @@ fun TransactionRowCard(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
     val isIncome = transaction.incomeType
     val badgeBg = if (isIncome) JadeTertiaryContainer else ExpenseContainer
     val badgeTint = if (isIncome) JadeTertiary else ExpenseCrimson
@@ -272,7 +591,7 @@ fun TransactionRowCard(
             ) {
                 Icon(
                     imageVector = if (isIncome) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                    contentDescription = if (isIncome) "আয়" else "ব্যয়",
+                    contentDescription = if (isIncome) s.incomeLabel else s.expenseLabel,
                     tint = badgeTint,
                     modifier = Modifier.size(22.dp)
                 )
@@ -299,32 +618,49 @@ fun TransactionRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "• ${formatBengaliDate(transaction.dateMillis)}",
+                        text = "• ${formatLocalizedDate(transaction.dateMillis, lang)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (transaction.memberName.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "সদস্য: ${transaction.memberName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (transaction.memberName.isNotBlank()) {
+                        Text(
+                            text = "${s.memberPrefix}: ${transaction.memberName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (transaction.fineAmount > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = ExpenseContainer
+                        ) {
+                            Text(
+                                text = "${s.fineShort}: ${formatMoney(transaction.fineAmount, lang)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ExpenseCrimson,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = formatTaka(transaction.amount, showSign = true, isExpense = !isIncome),
+                    text = formatMoney(transaction.amount, lang, showSign = true, isExpense = !isIncome),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = badgeTint
                 )
                 Text(
-                    text = if (isIncome) "আয়" else "ব্যয়",
+                    text = if (isIncome) s.incomeLabel else s.expenseLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = badgeTint.copy(alpha = 0.85f)
                 )
@@ -336,9 +672,13 @@ fun TransactionRowCard(
 @Composable
 fun MemberCard(
     member: Member,
+    paymentSummary: MemberPaymentSummary? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -353,33 +693,12 @@ fun MemberCard(
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (member.activeStatus) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                val initial = member.fullName.firstOrNull()?.toString()
-                if (initial != null) {
-                    Text(
-                        text = initial,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (member.activeStatus) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Person,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
+            MemberAvatar(
+                photoBase64 = member.photoBase64,
+                fullName = member.fullName,
+                active = member.activeStatus,
+                size = 46.dp
+            )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -391,42 +710,85 @@ fun MemberCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (member.activeStatus) JadeTertiaryContainer else ExpenseContainer
-                    ) {
-                        Text(
-                            text = if (member.activeStatus) "সক্রিয়" else "নিষ্ক্রিয়",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (member.activeStatus) JadeTertiary else ExpenseCrimson,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                    if (!member.activeStatus) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = ExpenseContainer
+                        ) {
+                            Text(
+                                text = s.inactiveStatus,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ExpenseCrimson,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
                 Text(
-                    text = "${member.memberCode} • ${member.designation}",
+                    text = "${member.memberCode} • ${formatDigits(member.effectiveShareCount.toString(), lang)} ${s.sharesLabel} (${formatMoney(member.effectiveMonthlyTarget, lang)})",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = member.email,
-                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = member.email,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (paymentSummary != null && member.activeStatus) {
+                        val (chipBg, chipFg, chipText) = when (paymentSummary.status) {
+                            MonthlyPaymentStatus.PAID -> Triple(
+                                JadeTertiaryContainer,
+                                JadeTertiary,
+                                if (lang == AppLanguage.EN) "Paid" else "পরিশোধিত"
+                            )
+                            MonthlyPaymentStatus.DUE_OPEN -> Triple(
+                                MaterialTheme.colorScheme.primaryContainer,
+                                MaterialTheme.colorScheme.primary,
+                                if (lang == AppLanguage.EN) "Due" else "বকেয়া"
+                            )
+                            MonthlyPaymentStatus.WARNING -> Triple(
+                                SlateWarningContainer,
+                                SlateWarning,
+                                if (lang == AppLanguage.EN) "Warning" else "সতর্কতা"
+                            )
+                            MonthlyPaymentStatus.OVERDUE_FINE -> Triple(
+                                ExpenseContainer,
+                                ExpenseCrimson,
+                                if (lang == AppLanguage.EN) "+৳100 Fine" else "+৳১০০ জরিমানা"
+                            )
+                        }
+                        Surface(shape = RoundedCornerShape(5.dp), color = chipBg) {
+                            Text(
+                                text = chipText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = chipFg,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
             }
             Spacer(modifier = Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = formatTaka(member.totalDeposited),
+                    text = formatMoney(member.totalDeposited, lang),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "মোট জমা",
+                    text = s.totalDeposited,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -443,9 +805,10 @@ fun MemberCard(
 
 @Composable
 fun ReadOnlyNoticeBanner(
-    text: String = "শুধু দেখার অনুমতি — হিসাব পরিবর্তন কেবল অ্যাডমিন করতে পারবেন।",
+    text: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -464,7 +827,7 @@ fun ReadOnlyNoticeBanner(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = text,
+                text = text ?: s.readOnlyNotice,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 fontWeight = FontWeight.Medium
@@ -524,6 +887,7 @@ fun ConfirmDeleteDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalAppStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
@@ -533,12 +897,12 @@ fun ConfirmDeleteDialog(
                 onClick = onConfirm,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
             ) {
-                Text("মুছে ফেলুন", fontWeight = FontWeight.Bold)
+                Text(s.delete, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("বাতিল")
+                Text(s.cancel)
             }
         }
     )

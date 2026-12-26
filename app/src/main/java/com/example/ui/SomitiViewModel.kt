@@ -3,16 +3,30 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AuthAuditActions
+import com.example.data.AuthAuditLog
+import com.example.data.AuthGateState
+import com.example.data.BackupStats
 import com.example.data.FundSummary
 import com.example.data.LedgerTransaction
+import com.example.data.LoginRequest
 import com.example.data.Member
+import com.example.data.MemberPaymentSummary
+import com.example.data.ParsedBackup
+import com.example.data.PaymentMethod
+import com.example.data.PaymentSubmission
 import com.example.data.Poll
 import com.example.data.PollVote
+import com.example.data.SocietyContact
+import com.example.data.SocietyRule
 import com.example.data.SocietySettings
+import com.example.data.SomitiBackupSerializer
 import com.example.data.SomitiRepository
 import com.example.data.UiState
 import com.example.data.UserRole
+import com.example.data.calculateMemberPaymentSummary
 import com.example.data.findFirestoreError
+import java.util.Calendar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,17 +44,42 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+import com.example.data.Investment
+import com.example.data.MemberRankStanding
+import com.example.data.ProposedInvestment
+import com.example.data.PublicMemberProfile
+import com.example.data.RankBoardEntry
+import com.example.data.SomitiExtensionsRepository
+import com.example.data.calculateMemberRankings
+
+private sealed interface SnapshotStatus<out T> {
+    data object Loading : SnapshotStatus<Nothing>
+    data class Ready<T>(val value: T) : SnapshotStatus<T>
+}
+
+sealed class UndoAction(val labelBn: String, val labelEn: String) {
+    data class RestoreMember(val member: Member) :
+        UndoAction("সদস্য মুছে ফেলা হয়েছে", "Member archived")
+    data class RestoreTransaction(val tx: LedgerTransaction) :
+        UndoAction("হিসাবটি মুছে ফেলা হয়েছে", "Entry archived")
+    data class RestoreInvestment(val investment: Investment) :
+        UndoAction("বিনিয়োগটি মুছে ফেলা হয়েছে", "Investment archived")
+    data class RestoreProposedInvestment(val proposal: ProposedInvestment) :
+        UndoAction("প্রস্তাবটি মুছে ফেলা হয়েছে", "Proposal archived")
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class SomitiViewModel(
     private val repository: SomitiRepository,
     val currentUserId: String,
     val currentUserEmail: String,
     val currentUserEmailVerified: Boolean,
-    val currentUserDisplayName: String
+    val currentUserDisplayName: String,
+    private val extensionsRepository: SomitiExtensionsRepository? = null
 ) : ViewModel() {
 
-    private val _userRole = MutableStateFlow(UserRole.CHECKING)
-    val userRole: StateFlow<UserRole> = _userRole.asStateFlow()
+    private val _isAdmin = MutableStateFlow<Boolean?>(null)
+    private val _passwordUnlocked = MutableStateFlow(false)
 
     private val _isRefreshingRole = MutableStateFlow(false)
     val isRefreshingRole: StateFlow<Boolean> = _isRefreshingRole.asStateFlow()
@@ -50,6 +89,98 @@ class SomitiViewModel(
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private val _undoEvents = MutableSharedFlow<UndoAction>(extraBufferCapacity = 4)
+    val undoEvents: SharedFlow<UndoAction> = _undoEvents.asSharedFlow()
+
+    // Live approval status (strictly checks /approved_users/{uid})
+    private val ownApprovalStatus: StateFlow<SnapshotStatus<Boolean>> = _isAdmin
+        .flatMapLatest { admin ->
+            when (admin) {
+                null -> flowOf(SnapshotStatus.Loading)
+                true -> flowOf(SnapshotStatus.Ready(true))
+                false -> repository.observeOwnApprovalStatus(currentUserId)
+                    .map<Boolean, SnapshotStatus<Boolean>> { SnapshotStatus.Ready(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing approval status", fsErr ?: error)
+                        emit(SnapshotStatus.Ready(false))
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = SnapshotStatus.Loading
+        )
+
+    // Live login/access request doc for current user
+    private val ownLoginRequestStatus: StateFlow<SnapshotStatus<LoginRequest?>> = _isAdmin
+        .flatMapLatest { admin ->
+            when (admin) {
+                null -> flowOf(SnapshotStatus.Loading)
+                true -> flowOf(SnapshotStatus.Ready(null))
+                false -> repository.observeOwnLoginRequest(currentUserId)
+                    .map<LoginRequest?, SnapshotStatus<LoginRequest?>> { SnapshotStatus.Ready(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing own login request", fsErr ?: error)
+                        emit(SnapshotStatus.Ready(null))
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = SnapshotStatus.Loading
+        )
+
+    // Unified auth gate state driving MainActivity routing
+    val authGateState: StateFlow<AuthGateState> = combine(
+        _isAdmin,
+        ownApprovalStatus,
+        ownLoginRequestStatus,
+        _passwordUnlocked
+    ) { isAdmin, approvalStatus, requestStatus, unlocked ->
+        when {
+            isAdmin == null -> AuthGateState.Checking
+            isAdmin -> AuthGateState.Admin
+            approvalStatus is SnapshotStatus.Loading || requestStatus is SnapshotStatus.Loading ->
+                AuthGateState.Checking
+            else -> {
+                val approved = (approvalStatus as SnapshotStatus.Ready).value
+                val req = (requestStatus as SnapshotStatus.Ready).value
+                when {
+                    req == null -> AuthGateState.NeedsAccessRequest(null)
+                    req.rejectedStatus -> AuthGateState.NeedsAccessRequest(req)
+                    req.pendingStatus || !approved -> AuthGateState.PendingApproval(req)
+                    !unlocked -> AuthGateState.NeedsPasswordUnlock(req)
+                    else -> AuthGateState.ApprovedMember(req)
+                }
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = AuthGateState.Checking
+    )
+
+    val userRole: StateFlow<UserRole> = authGateState
+        .map { gate ->
+            when (gate) {
+                is AuthGateState.Checking -> UserRole.CHECKING
+                is AuthGateState.Admin -> UserRole.ADMIN
+                is AuthGateState.ApprovedMember -> UserRole.MEMBER
+                else -> UserRole.PENDING
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserRole.CHECKING
+        )
 
     // Society Branding & Logo (available to any signed-in user)
     val settingsState: StateFlow<SocietySettings> = repository.observeSocietySettings()
@@ -65,8 +196,8 @@ class SomitiViewModel(
             initialValue = SocietySettings()
         )
 
-    // Admin observes all members; Member observes ONLY their own member record
-    val membersState: StateFlow<UiState<List<Member>>> = _userRole
+    // Admin observes all members; Approved Member observes ONLY their linked/email-matched record
+    val membersState: StateFlow<UiState<List<Member>>> = userRole
         .flatMapLatest { role ->
             when (role) {
                 UserRole.ADMIN -> repository.observeAllMembers()
@@ -77,16 +208,30 @@ class SomitiViewModel(
                         Log.w(TAG, "Error observing all members", fsErr ?: error)
                         emit(UiState.Error(fsErr?.localizedMessage ?: "সদস্য তালিকা লোড করা যায়নি।"))
                     }
-                UserRole.MEMBER -> repository.observeOwnMemberByEmail(currentUserEmail)
-                    .map<Member?, UiState<List<Member>>> { member ->
-                        UiState.Success(if (member != null) listOf(member) else emptyList())
+                UserRole.MEMBER -> {
+                    val byUid = repository.observeOwnMemberByUid(currentUserId)
+                        .catch { error ->
+                            val fsErr = error.findFirestoreError()
+                            if (fsErr == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing own member by UID", fsErr ?: error)
+                            emit(null)
+                        }
+                    val byEmail = if (currentUserEmailVerified && currentUserEmail.isNotBlank()) {
+                        repository.observeOwnMemberByEmail(currentUserEmail)
+                            .catch { error ->
+                                val fsErr = error.findFirestoreError()
+                                if (fsErr == null && error is CancellationException) throw error
+                                Log.w(TAG, "Error observing own member by email", fsErr ?: error)
+                                emit(null)
+                            }
+                    } else {
+                        flowOf(null)
                     }
-                    .catch { error ->
-                        val fsErr = error.findFirestoreError()
-                        if (fsErr == null && error is CancellationException) throw error
-                        Log.w(TAG, "Error observing own member record", fsErr ?: error)
-                        emit(UiState.Error(fsErr?.localizedMessage ?: "আপনার হিসাব লোড করা যায়নি।"))
+                    combine(byUid, byEmail) { uidMember, emailMember ->
+                        val resolved = uidMember ?: emailMember
+                        UiState.Success(if (resolved != null) listOf(resolved) else emptyList()) as UiState<List<Member>>
                     }
+                }
                 else -> flowOf(UiState.Success(emptyList()))
             }
         }
@@ -99,9 +244,11 @@ class SomitiViewModel(
     val ownMemberProfile: StateFlow<Member?> = membersState
         .map { state ->
             if (state is UiState.Success) {
-                state.data.firstOrNull {
-                    it.email.equals(currentUserEmail, ignoreCase = true)
-                }
+                state.data.firstOrNull { it.linkedUid == currentUserId }
+                    ?: state.data.firstOrNull {
+                        currentUserEmail.isNotBlank() &&
+                            it.email.equals(currentUserEmail, ignoreCase = true)
+                    }
             } else {
                 null
             }
@@ -112,8 +259,8 @@ class SomitiViewModel(
             initialValue = null
         )
 
-    // Transactions (Admin & Member read society ledger; Admin edits)
-    val transactionsState: StateFlow<UiState<List<LedgerTransaction>>> = _userRole
+    // Transactions (Admin & Approved Member read society ledger; Admin edits)
+    val transactionsState: StateFlow<UiState<List<LedgerTransaction>>> = userRole
         .flatMapLatest { role ->
             if (role == UserRole.ADMIN || role == UserRole.MEMBER) {
                 repository.observeTransactions()
@@ -134,41 +281,219 @@ class SomitiViewModel(
             initialValue = UiState.Loading
         )
 
-    val fundSummary: StateFlow<FundSummary> = transactionsState
-        .map { state ->
-            if (state is UiState.Success) {
-                var totalIncome = 0L
-                var totalExpense = 0L
-                var incomeCount = 0
-                var expenseCount = 0
-                state.data.forEach { tx ->
-                    if (tx.incomeType) {
-                        totalIncome += tx.amount
-                        incomeCount++
-                    } else {
-                        totalExpense += tx.amount
-                        expenseCount++
-                    }
+    // Real-time monthly payment & 5% fine summaries keyed by member.id
+    val memberPaymentSummaries: StateFlow<Map<String, MemberPaymentSummary>> = combine(
+        membersState,
+        transactionsState
+    ) { mState, tState ->
+        val members = if (mState is UiState.Success) mState.data else emptyList()
+        val transactions = if (tState is UiState.Success) tState.data else emptyList()
+        val now = System.currentTimeMillis()
+        members.associate { member ->
+            member.id to calculateMemberPaymentSummary(member, transactions, now)
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = emptyMap()
+    )
+
+    val ownPaymentSummary: StateFlow<MemberPaymentSummary?> = combine(
+        ownMemberProfile,
+        transactionsState
+    ) { profile, tState ->
+        if (profile == null) {
+            null
+        } else {
+            val transactions = if (tState is UiState.Success) tState.data else emptyList()
+            calculateMemberPaymentSummary(profile, transactions)
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = null
+    )
+
+    val fundSummary: StateFlow<FundSummary> = combine(
+        settingsState,
+        transactionsState,
+        membersState,
+        memberPaymentSummaries,
+        userRole
+    ) { settings, tState, mState, summaries, role ->
+        val transactions = if (tState is UiState.Success) tState.data else emptyList()
+        val members = if (mState is UiState.Success) mState.data else emptyList()
+
+        val nowCal = Calendar.getInstance()
+        val curYear = nowCal.get(Calendar.YEAR)
+        val curMonth = nowCal.get(Calendar.MONTH)
+        val txCal = Calendar.getInstance()
+
+        var txIncome = 0L
+        var txExpense = 0L
+        var txInvestment = 0L
+        var loansGiven = 0L
+        var loansReturned = 0L
+        var incomeCount = 0
+        var expenseCount = 0
+        var thisMonthCollected = 0L
+        var thisMonthExpense = 0L
+
+        transactions.forEach { tx ->
+            if (tx.archived) return@forEach
+            txCal.timeInMillis = tx.dateMillis
+            val inCurrentMonth = txCal.get(Calendar.YEAR) == curYear &&
+                txCal.get(Calendar.MONTH) == curMonth
+            if (tx.incomeType) {
+                txIncome += tx.amount
+                incomeCount++
+                if (tx.paymentKind == "loan") {
+                    loansGiven += tx.amount
+                    loansReturned += tx.returnedAmount
+                } else if (inCurrentMonth) {
+                    thisMonthCollected += tx.amount
                 }
-                FundSummary(
-                    totalIncome = totalIncome,
-                    totalExpense = totalExpense,
-                    currentBalance = totalIncome - totalExpense,
-                    incomeCount = incomeCount,
-                    expenseCount = expenseCount
-                )
             } else {
-                FundSummary()
+                txExpense += tx.amount
+                expenseCount++
+                if (tx.paymentKind == "investment") {
+                    txInvestment += tx.amount
+                }
+                if (inCurrentMonth) thisMonthExpense += tx.amount
+            }
+        }
+
+        val openingDeposit = settings.openingDeposit.coerceAtLeast(0L)
+        val openingExpense = settings.openingExpense.coerceAtLeast(0L)
+        val totalIncome = openingDeposit + txIncome
+        val totalExpense = openingExpense + txExpense
+
+        // Society-wide monthly due is visible on Home for BOTH Admin and Members (#23A!)
+        val societyMonthlyDue = members.filter { it.activeStatus }
+            .sumOf { summaries[it.id]?.totalRemainingDue ?: 0L }
+
+        FundSummary(
+            totalIncome = totalIncome,
+            totalExpense = totalExpense,
+            totalInvestment = txInvestment,
+            currentBalance = totalIncome - totalExpense,
+            incomeCount = incomeCount,
+            expenseCount = expenseCount,
+            totalTransactionsCount = transactions.count { !it.archived },
+            openingDeposit = openingDeposit,
+            openingExpense = openingExpense,
+            txIncome = txIncome,
+            txExpense = txExpense,
+            thisMonthCollected = thisMonthCollected,
+            thisMonthDue = societyMonthlyDue,
+            thisMonthExpense = thisMonthExpense,
+            totalLoansReturnable = (loansGiven - loansReturned).coerceAtLeast(0L),
+            isDueSocietyWide = true
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = FundSummary()
+    )
+
+    // --- New Extension Streams: Public Members, Investments, Proposed Investments, Rankings, Loans ---
+    val publicMembersState: StateFlow<List<PublicMemberProfile>> = userRole
+        .flatMapLatest { role ->
+            val ext = extensionsRepository
+            if (ext != null && (role == UserRole.ADMIN || role == UserRole.MEMBER)) {
+                ext.observePublicMembers()
+            } else {
+                flowOf(emptyList())
             }
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-            initialValue = FundSummary()
+            initialValue = emptyList()
         )
 
+    val investmentsState: StateFlow<List<Investment>> = userRole
+        .flatMapLatest { role ->
+            val ext = extensionsRepository
+            if (ext != null && (role == UserRole.ADMIN || role == UserRole.MEMBER)) {
+                ext.observeInvestments()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
+    val proposedInvestmentsState: StateFlow<List<ProposedInvestment>> = userRole
+        .flatMapLatest { role ->
+            val ext = extensionsRepository
+            if (ext != null && (role == UserRole.ADMIN || role == UserRole.MEMBER)) {
+                ext.observeProposedInvestments()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
+    val rankBoardEntries: StateFlow<List<RankBoardEntry>> = userRole
+        .flatMapLatest { role ->
+            val ext = extensionsRepository
+            if (ext != null && (role == UserRole.ADMIN || role == UserRole.MEMBER)) {
+                ext.observeRankBoard()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
+    val memberRankings: StateFlow<List<MemberRankStanding>> = combine(
+        rankBoardEntries,
+        publicMembersState
+    ) { entries, pubMembers ->
+        calculateMemberRankings(entries = entries, publicMembers = pubMembers)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = emptyList()
+    )
+
+    val loanTransactions: StateFlow<List<LedgerTransaction>> = transactionsState
+        .map { state ->
+            if (state is UiState.Success) state.data.filter { !it.archived && it.loanType }
+            else emptyList()
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
+    // Auto-sync sanitized public member directory whenever Admin loads/updates members
+    private val _publicSyncInit = run {
+        viewModelScope.launch {
+            combine(userRole, membersState) { role, mState -> role to mState }
+                .collect { (role, mState) ->
+                    if (role == UserRole.ADMIN && mState is UiState.Success && mState.data.isNotEmpty()) {
+                        extensionsRepository?.syncPublicMemberProfiles(mState.data)
+                    }
+                }
+        }
+        Unit
+    }
+
     // Polls
-    val pollsState: StateFlow<UiState<List<Poll>>> = _userRole
+    val pollsState: StateFlow<UiState<List<Poll>>> = userRole
         .flatMapLatest { role ->
             if (role == UserRole.ADMIN || role == UserRole.MEMBER) {
                 repository.observePolls()
@@ -187,6 +512,16 @@ class SomitiViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             initialValue = UiState.Loading
+        )
+
+    val activePolls: StateFlow<List<Poll>> = pollsState
+        .map { state ->
+            if (state is UiState.Success) state.data.filter { it.activeStatus } else emptyList()
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
         )
 
     // Live vote streams mapped by pollId
@@ -215,6 +550,168 @@ class SomitiViewModel(
             initialValue = emptyMap()
         )
 
+    // Society Rules & Bylaws (real-time synced; Admin edits, Approved Member reads)
+    val rulesState: StateFlow<UiState<List<SocietyRule>>> = userRole
+        .flatMapLatest { role ->
+            if (role == UserRole.ADMIN || role == UserRole.MEMBER) {
+                repository.observeRules()
+                    .map<List<SocietyRule>, UiState<List<SocietyRule>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing rules", fsErr ?: error)
+                        emit(UiState.Error(fsErr?.localizedMessage ?: "নিয়মাবলি লোড করা যায়নি।"))
+                    }
+            } else {
+                flowOf(UiState.Success(emptyList()))
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = UiState.Loading
+        )
+
+    // --- Admin-only: Login Approval Requests & Immutable Audit Log ---
+    val loginRequestsState: StateFlow<UiState<List<LoginRequest>>> = userRole
+        .flatMapLatest { role ->
+            if (role == UserRole.ADMIN) {
+                repository.observeAllLoginRequests()
+                    .map<List<LoginRequest>, UiState<List<LoginRequest>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing login requests", fsErr ?: error)
+                        emit(UiState.Error(fsErr?.localizedMessage ?: "লগইন আবেদন লোড করা যায়নি।"))
+                    }
+            } else {
+                flowOf(UiState.Success(emptyList()))
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = UiState.Loading
+        )
+
+    val pendingLoginRequests: StateFlow<List<LoginRequest>> = loginRequestsState
+        .map { state ->
+            if (state is UiState.Success) {
+                state.data.filter { it.pendingStatus || it.hasPendingReset }
+            } else {
+                emptyList()
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
+    val auditLogsState: StateFlow<UiState<List<AuthAuditLog>>> = userRole
+        .flatMapLatest { role ->
+            if (role == UserRole.ADMIN) {
+                repository.observeAuthAuditLogs()
+                    .map<List<AuthAuditLog>, UiState<List<AuthAuditLog>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing audit logs", fsErr ?: error)
+                        emit(UiState.Error(fsErr?.localizedMessage ?: "অ্যাক্টিভিটি লগ লোড করা যায়নি।"))
+                    }
+            } else {
+                flowOf(UiState.Success(emptyList()))
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = UiState.Loading
+        )
+
+    // --- Contact Directory (Feature #10) ---
+    val contactsState: StateFlow<UiState<List<SocietyContact>>> = userRole
+        .flatMapLatest { role ->
+            if (role == UserRole.ADMIN || role == UserRole.MEMBER) {
+                repository.observeContacts()
+                    .map<List<SocietyContact>, UiState<List<SocietyContact>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing contacts", fsErr ?: error)
+                        emit(UiState.Error(fsErr?.localizedMessage ?: "যোগাযোগ তালিকা লোড করা যায়নি।"))
+                    }
+            } else {
+                flowOf(UiState.Success(emptyList()))
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = UiState.Loading
+        )
+
+    // --- Payment Methods (Feature #11A-C) ---
+    val paymentMethodsState: StateFlow<UiState<List<PaymentMethod>>> = userRole
+        .flatMapLatest { role ->
+            if (role == UserRole.ADMIN || role == UserRole.MEMBER) {
+                repository.observePaymentMethods()
+                    .map<List<PaymentMethod>, UiState<List<PaymentMethod>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing payment methods", fsErr ?: error)
+                        emit(UiState.Error(fsErr?.localizedMessage ?: "পেমেন্ট তথ্য লোড করা যায়নি।"))
+                    }
+            } else {
+                flowOf(UiState.Success(emptyList()))
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = UiState.Loading
+        )
+
+    // --- Payment Proof Submissions (Feature #11D) ---
+    val paymentSubmissionsState: StateFlow<UiState<List<PaymentSubmission>>> = userRole
+        .flatMapLatest { role ->
+            when (role) {
+                UserRole.ADMIN -> repository.observeAllPaymentSubmissions()
+                    .map<List<PaymentSubmission>, UiState<List<PaymentSubmission>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing payment submissions", fsErr ?: error)
+                        emit(UiState.Error(fsErr?.localizedMessage ?: "পেমেন্ট আবেদন লোড করা যায়নি।"))
+                    }
+                UserRole.MEMBER -> repository.observeOwnPaymentSubmissions(currentUserId)
+                    .map<List<PaymentSubmission>, UiState<List<PaymentSubmission>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val fsErr = error.findFirestoreError()
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing own payment submissions", fsErr ?: error)
+                        emit(UiState.Error(fsErr?.localizedMessage ?: "আপনার পেমেন্ট তথ্য লোড করা যায়নি।"))
+                    }
+                else -> flowOf(UiState.Success(emptyList()))
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = UiState.Loading
+        )
+
+    val pendingPaymentSubmissions: StateFlow<List<PaymentSubmission>> = paymentSubmissionsState
+        .map { state ->
+            if (state is UiState.Success) state.data.filter { it.pendingStatus } else emptyList()
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
     init {
         refreshRole()
     }
@@ -223,19 +720,208 @@ class SomitiViewModel(
         viewModelScope.launch {
             _isRefreshingRole.value = true
             try {
-                val resolved = repository.resolveUserRole(
+                val admin = repository.resolveIsAdmin(
                     uid = currentUserId,
                     email = currentUserEmail,
                     emailVerified = currentUserEmailVerified
                 )
-                _userRole.value = resolved
+                _isAdmin.value = admin
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Role check failed", e)
-                _userRole.value = UserRole.PENDING
+                _isAdmin.value = false
             } finally {
                 _isRefreshingRole.value = false
+            }
+        }
+    }
+
+    // --- Member Login Request / Password Unlock / Forgot Password ---
+    fun submitLoginRequest(
+        isResubmit: Boolean,
+        memberName: String,
+        memberCode: String,
+        emailInput: String,
+        phoneInput: String,
+        password: String,
+        onError: (String) -> Unit,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.submitLoginRequest(
+                isResubmit = isResubmit,
+                googleEmail = currentUserEmail,
+                googleEmailVerified = currentUserEmailVerified,
+                memberName = memberName,
+                memberCode = memberCode,
+                emailInput = emailInput,
+                phoneInput = phoneInput,
+                password = password
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "আবেদন পাঠানো যায়নি।")
+            }
+        }
+    }
+
+    fun verifyPasswordAndUnlock(
+        request: LoginRequest,
+        identifierInput: String,
+        password: String,
+        onError: (String) -> Unit,
+        onUnlocked: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.verifyMemberPasswordAndUnlock(
+                request = request,
+                identifierInput = identifierInput,
+                password = password
+            )
+            _isBusy.value = false
+            result.onSuccess { ok ->
+                if (ok) {
+                    _passwordUnlocked.value = true
+                    onUnlocked()
+                } else {
+                    onError("Gmail/মোবাইল নম্বর অথবা পাসওয়ার্ড সঠিক নয়।")
+                }
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "যাচাই করা যায়নি। পুনরায় চেষ্টা করুন।")
+            }
+        }
+    }
+
+    fun submitPasswordResetRequest(
+        request: LoginRequest,
+        identifierInput: String,
+        newPassword: String,
+        onError: (String) -> Unit,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.submitPasswordResetRequest(
+                request = request,
+                identifierInput = identifierInput,
+                newPassword = newPassword
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "রিসেট আবেদন পাঠানো যায়নি।")
+            }
+        }
+    }
+
+    suspend fun logLogout() {
+        val gate = authGateState.value
+        val memberId = ownMemberProfile.value?.id.orEmpty()
+        val targetName = ownMemberProfile.value?.fullName
+            ?: currentUserDisplayName.ifBlank { currentUserEmail }
+        repository.logAuthEvent(
+            action = AuthAuditActions.LOGOUT,
+            actorUid = currentUserId,
+            actorEmail = currentUserEmail,
+            targetUid = currentUserId,
+            targetMemberId = memberId,
+            targetName = targetName,
+            identifier = currentUserEmail,
+            note = if (gate is AuthGateState.Admin) "Admin logout" else "Member logout"
+        )
+    }
+
+    // --- Admin Actions: Login Approvals & Access Control ---
+    fun approveLoginRequest(
+        request: LoginRequest,
+        linkedMember: Member?,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.approveLoginRequest(request, linkedMember)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("${request.memberName}-এর লগইন আবেদন অনুমোদিত হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "অনুমোদন করা যায়নি।")
+            }
+        }
+    }
+
+    fun rejectLoginRequest(
+        request: LoginRequest,
+        reason: String,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.rejectLoginRequest(request, reason)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("${request.memberName}-এর আবেদন বাতিল করা হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "বাতিল করা যায়নি।")
+            }
+        }
+    }
+
+    fun approvePasswordReset(
+        request: LoginRequest,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.approvePasswordReset(request)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("${request.memberName}-এর নতুন পাসওয়ার্ড অনুমোদিত হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "পাসওয়ার্ড রিসেট অনুমোদন করা যায়নি।")
+            }
+        }
+    }
+
+    fun rejectPasswordReset(
+        request: LoginRequest,
+        reason: String,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.rejectPasswordReset(request, reason)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("পাসওয়ার্ড রিসেটের আবেদন বাতিল করা হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "বাতিল করা যায়নি।")
+            }
+        }
+    }
+
+    fun revokeApprovedUser(
+        request: LoginRequest,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.revokeApprovedUser(request)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("${request.memberName}-এর প্রবেশাধিকার বাতিল করা হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "প্রবেশাধিকার বাতিল করা যায়নি।")
             }
         }
     }
@@ -248,8 +934,11 @@ class SomitiViewModel(
         email: String,
         phone: String,
         designation: String,
-        monthlyTarget: Long,
+        shareCount: Long,
         totalDeposited: Long,
+        nidOrBirthReg: String,
+        idDocImageBase64: String,
+        photoBase64: String,
         status: String,
         note: String,
         onComplete: () -> Unit
@@ -263,8 +952,11 @@ class SomitiViewModel(
                 email = email,
                 phone = phone,
                 designation = designation,
-                monthlyTarget = monthlyTarget,
+                shareCount = shareCount,
                 totalDeposited = totalDeposited,
+                nidOrBirthReg = nidOrBirthReg,
+                idDocImageBase64 = idDocImageBase64,
+                photoBase64 = photoBase64,
                 status = status,
                 note = note
             )
@@ -281,10 +973,12 @@ class SomitiViewModel(
     fun deleteMember(member: Member, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.deleteMember(member)
+            val ext = extensionsRepository
+            val result = if (ext != null) ext.setMemberArchived(member.id, true) else repository.deleteMember(member)
             _isBusy.value = false
             result.onSuccess {
-                _events.tryEmit("সদস্য মুছে ফেলা হয়েছে।")
+                if (ext != null) _undoEvents.tryEmit(UndoAction.RestoreMember(member))
+                else _events.tryEmit("সদস্য মুছে ফেলা হয়েছে।")
                 onComplete()
             }.onFailure { err ->
                 _events.tryEmit(err.localizedMessage ?: "সদস্য মোছা যায়নি।")
@@ -299,6 +993,7 @@ class SomitiViewModel(
         category: String,
         title: String,
         amount: Long,
+        fineAmount: Long = 0L,
         dateMillis: Long,
         linkedMember: Member?,
         onComplete: () -> Unit
@@ -311,6 +1006,7 @@ class SomitiViewModel(
                 category = category,
                 title = title,
                 amount = amount,
+                fineAmount = fineAmount,
                 dateMillis = dateMillis,
                 linkedMember = linkedMember
             )
@@ -327,10 +1023,12 @@ class SomitiViewModel(
     fun deleteTransaction(tx: LedgerTransaction, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.deleteTransaction(tx)
+            val ext = extensionsRepository
+            val result = if (ext != null) ext.setTransactionArchived(tx, true) else repository.deleteTransaction(tx)
             _isBusy.value = false
             result.onSuccess {
-                _events.tryEmit("হিসাব মুছে ফেলা হয়েছে।")
+                if (ext != null) _undoEvents.tryEmit(UndoAction.RestoreTransaction(tx))
+                else _events.tryEmit("হিসাব মুছে ফেলা হয়েছে।")
                 onComplete()
             }.onFailure { err ->
                 _events.tryEmit(err.localizedMessage ?: "হিসাব মোছা যায়নি।")
@@ -338,17 +1036,57 @@ class SomitiViewModel(
         }
     }
 
-    // --- Polls ---
-    fun createPoll(question: String, options: List<String>, onComplete: () -> Unit) {
+    // --- Undo Soft-Delete Handler (5-second Snackbar window) ---
+    fun performUndo(action: UndoAction) {
+        val ext = extensionsRepository ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.createPoll(question, options)
+            val result = when (action) {
+                is UndoAction.RestoreMember -> ext.setMemberArchived(action.member.id, false)
+                is UndoAction.RestoreTransaction -> ext.setTransactionArchived(action.tx, false)
+                is UndoAction.RestoreInvestment -> ext.setInvestmentArchived(action.investment.id, false)
+                is UndoAction.RestoreProposedInvestment -> ext.setProposedInvestmentArchived(action.proposal.id, false)
+            }
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("তথ্যটি সফলভাবে আগের অবস্থায় ফিরে এসেছে।")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "তথ্য ফিরিয়ে আনা যায়নি।")
+            }
+        }
+    }
+
+    // --- Polls ---
+    fun createPoll(
+        question: String,
+        options: List<String>,
+        startAtMillis: Long = 0L,
+        endAtMillis: Long = 0L,
+        onComplete: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.createPoll(question, options, startAtMillis, endAtMillis)
             _isBusy.value = false
             result.onSuccess {
                 _events.tryEmit("নতুন পোল তৈরি হয়েছে।")
                 onComplete()
             }.onFailure { err ->
                 _events.tryEmit(err.localizedMessage ?: "পোল তৈরি করা যায়নি।")
+            }
+        }
+    }
+
+    fun remindNonVoters(pollId: String) {
+        val ext = extensionsRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.triggerPollReminder(pollId)
+            _isBusy.value = false
+            res.onSuccess {
+                _events.tryEmit("ভোট না দেওয়া সদস্যদের কাছে রিমাইন্ডার পাঠানো হয়েছে।")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "রিমাইন্ডার পাঠানো যায়নি।")
             }
         }
     }
@@ -411,6 +1149,430 @@ class SomitiViewModel(
                 _events.tryEmit(err.localizedMessage ?: "তথ্য সংরক্ষণ করা যায়নি।")
             }
         }
+    }
+
+    fun updateFundAdjustments(
+        openingDeposit: Long,
+        openingExpense: Long,
+        onComplete: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.updateFundAdjustments(
+                openingDeposit = openingDeposit,
+                openingExpense = openingExpense,
+                fallbackSocietyName = settingsState.value.societyName.ifBlank { "SICS" }
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("তহবিলের হিসাব সফলভাবে আপডেট হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "তহবিলের হিসাব আপডেট করা যায়নি।")
+            }
+        }
+    }
+
+    // --- Society Rules (Admin CRUD) ---
+    fun saveRule(
+        existingRule: SocietyRule?,
+        title: String,
+        body: String,
+        category: String,
+        orderIndex: Long,
+        onComplete: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.saveRule(existingRule, title, body, category, orderIndex)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(if (existingRule == null) "নতুন নিয়ম যুক্ত হয়েছে।" else "নিয়ম আপডেট হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "নিয়ম সংরক্ষণ করা যায়নি।")
+            }
+        }
+    }
+
+    fun deleteRule(ruleId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.deleteRule(ruleId)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("নিয়ম মুছে ফেলা হয়েছে।")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "নিয়ম মোছা যায়নি।")
+            }
+        }
+    }
+
+    // --- Contacts Directory Actions ---
+    fun saveContact(
+        existing: SocietyContact?,
+        name: String,
+        designation: String,
+        phone: String,
+        whatsappPhone: String,
+        orderIndex: Long,
+        onComplete: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.saveContact(existing, name, designation, phone, whatsappPhone, orderIndex)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(if (existing == null) "নতুন যোগাযোগ যুক্ত হয়েছে।" else "যোগাযোগ আপডেট হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "যোগাযোগ সংরক্ষণ করা যায়নি।")
+            }
+        }
+    }
+
+    fun deleteContact(contactId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.deleteContact(contactId)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("যোগাযোগ মুছে ফেলা হয়েছে।")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "যোগাযোগ মোছা যায়নি।")
+            }
+        }
+    }
+
+    // --- Payment Methods Actions ---
+    fun savePaymentMethod(
+        existing: PaymentMethod?,
+        methodType: String,
+        label: String,
+        accountName: String,
+        accountNumber: String,
+        branchName: String,
+        instruction: String,
+        orderIndex: Long,
+        onComplete: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.savePaymentMethod(
+                existing, methodType, label, accountName, accountNumber, branchName, instruction, orderIndex
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit(if (existing == null) "নতুন পেমেন্ট মাধ্যম যুক্ত হয়েছে।" else "পেমেন্ট মাধ্যম আপডেট হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "পেমেন্ট তথ্য সংরক্ষণ করা যায়নি।")
+            }
+        }
+    }
+
+    fun deletePaymentMethod(methodId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.deletePaymentMethod(methodId)
+            _isBusy.value = false
+            result.onSuccess {
+                _events.tryEmit("পেমেন্ট মাধ্যম মুছে ফেলা হয়েছে।")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "পেমেন্ট মাধ্যম মোছা যায়নি।")
+            }
+        }
+    }
+
+    // --- Payment Proof Submissions Actions (GMT+6 + automatic Ranking Board sync; loans excluded!) ---
+    fun submitPaymentProof(
+        method: PaymentMethod?,
+        customMethodLabel: String,
+        paymentKind: String = "monthly",
+        amount: Long,
+        fineAmount: Long,
+        transactionId: String,
+        senderNumber: String,
+        note: String,
+        onComplete: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val member = ownMemberProfile.value
+            val result = repository.submitPaymentProof(
+                member = member,
+                fallbackName = currentUserDisplayName.ifBlank { currentUserEmail.substringBefore("@") },
+                fallbackEmail = currentUserEmail,
+                method = method,
+                customMethodLabel = customMethodLabel,
+                paymentKind = paymentKind,
+                amount = amount,
+                fineAmount = fineAmount,
+                transactionId = transactionId,
+                senderNumber = senderNumber,
+                note = note
+            )
+            _isBusy.value = false
+            result.onSuccess { (submissionId, submittedAtMillis) ->
+                if (paymentKind != "loan" && member != null) {
+                    extensionsRepository?.recordRankEntryIfEligible(
+                        submissionId = submissionId,
+                        memberId = member.id,
+                        memberCode = member.memberCode,
+                        memberName = member.fullName,
+                        photoBase64 = member.photoBase64,
+                        paymentKind = paymentKind,
+                        amount = amount,
+                        submittedAtMillis = submittedAtMillis,
+                        transactionId = transactionId
+                    )
+                }
+                _events.tryEmit("পেমেন্টের তথ্য জমা হয়েছে। অ্যাডমিন যাচাই করে অনুমোদন করবেন।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "পেমেন্ট তথ্য জমা দেওয়া যায়নি।")
+            }
+        }
+    }
+
+    fun approvePaymentSubmission(sub: PaymentSubmission) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.approvePaymentSubmission(sub)
+            _isBusy.value = false
+            result.onSuccess {
+                extensionsRepository?.updateRankEntryStatus(sub.id, "approved")
+                _events.tryEmit("${sub.memberName}-এর সঞ্চয় অনুমোদিত হয়েছে ও হিসাব আপডেট হয়েছে।")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "পেমেন্ট অনুমোদন করা যায়নি।")
+            }
+        }
+    }
+
+    fun rejectPaymentSubmission(sub: PaymentSubmission, reason: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.rejectPaymentSubmission(sub, reason)
+            _isBusy.value = false
+            result.onSuccess {
+                extensionsRepository?.updateRankEntryStatus(sub.id, "rejected")
+                _events.tryEmit("পেমেন্ট আবেদন বাতিল করা হয়েছে।")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "পেমেন্ট বাতিল করা যায়নি।")
+            }
+        }
+    }
+
+    // --- Investments (Current Investments - Admin CRUD + 5s Undo Soft Delete) ---
+    fun saveInvestment(
+        existing: Investment?,
+        investmentType: String,
+        title: String,
+        amount: Long,
+        sellerName: String,
+        details: String,
+        agreementDocBase64: String,
+        agreementDocName: String,
+        ownerPhotoBase64: String,
+        extraDocBase64: String,
+        extraDocName: String,
+        dateMillis: Long,
+        onComplete: () -> Unit
+    ) {
+        val ext = extensionsRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.saveInvestment(
+                existing, investmentType, title, amount, sellerName, details,
+                agreementDocBase64, agreementDocName, ownerPhotoBase64,
+                extraDocBase64, extraDocName, dateMillis
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _events.tryEmit(if (existing == null) "বিনিয়োগ যুক্ত হয়েছে ও তহবিল আপডেট হয়েছে।" else "বিনিয়োগ আপডেট হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "বিনিয়োগ সংরক্ষণ করা যায়নি।")
+            }
+        }
+    }
+
+    fun archiveInvestment(investment: Investment, onComplete: () -> Unit = {}) {
+        val ext = extensionsRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.setInvestmentArchived(investment.id, true)
+            _isBusy.value = false
+            res.onSuccess {
+                _undoEvents.tryEmit(UndoAction.RestoreInvestment(investment))
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "বিনিয়োগ মোছা যায়নি।")
+            }
+        }
+    }
+
+    // --- Proposed Investments ---
+    fun saveProposedInvestment(
+        existing: ProposedInvestment?,
+        location: String,
+        investmentType: String,
+        proposedAmount: Long,
+        proposerName: String,
+        durationYears: Long,
+        expectedProfit: String,
+        details: String,
+        benefits: String,
+        risks: String,
+        imageBase64: String,
+        docBase64: String,
+        docName: String,
+        status: String,
+        onComplete: () -> Unit
+    ) {
+        val ext = extensionsRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.saveProposedInvestment(
+                existing, location, investmentType, proposedAmount, proposerName,
+                durationYears, expectedProfit, details, benefits, risks,
+                imageBase64, docBase64, docName, status
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _events.tryEmit(if (existing == null) "প্রস্তাবিত বিনিয়োগ যুক্ত হয়েছে।" else "প্রস্তাব আপডেট হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "প্রস্তাব সংরক্ষণ করা যায়নি।")
+            }
+        }
+    }
+
+    fun archiveProposedInvestment(proposal: ProposedInvestment, onComplete: () -> Unit = {}) {
+        val ext = extensionsRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.setProposedInvestmentArchived(proposal.id, true)
+            _isBusy.value = false
+            res.onSuccess {
+                _undoEvents.tryEmit(UndoAction.RestoreProposedInvestment(proposal))
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "প্রস্তাব মোছা যায়নি।")
+            }
+        }
+    }
+
+    // --- Separate Loan Return Tracking ---
+    fun recordLoanReturn(loanTx: LedgerTransaction, returnAmount: Long, onComplete: () -> Unit = {}) {
+        val ext = extensionsRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.recordLoanReturn(loanTx, returnAmount)
+            _isBusy.value = false
+            res.onSuccess {
+                _events.tryEmit("ধার ফেরত রেকর্ড হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "ধার ফেরত রেকর্ড করা যায়নি।")
+            }
+        }
+    }
+
+    // --- Member Self Change Password ---
+    fun changeOwnPassword(
+        currentPassword: String,
+        newPassword: String,
+        onError: (String) -> Unit,
+        onSuccess: () -> Unit
+    ) {
+        val ext = extensionsRepository ?: run {
+            onError("পাসওয়ার্ড পরিবর্তন সেবা এখন উপলব্ধ নয়।")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.changeOwnPassword(currentUserId, currentPassword, newPassword)
+            _isBusy.value = false
+            res.onSuccess {
+                _events.tryEmit("পাসওয়ার্ড সফলভাবে পরিবর্তিত হয়েছে।")
+                onSuccess()
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "পাসওয়ার্ড পরিবর্তন করা যায়নি।")
+            }
+        }
+    }
+
+    // --- Member Self Profile Picture Update ONLY ---
+    fun updateOwnProfilePhoto(
+        memberId: String,
+        photoBase64: String,
+        onComplete: () -> Unit = {}
+    ) {
+        val ext = extensionsRepository ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = ext.updateOwnProfilePhoto(memberId, photoBase64)
+            _isBusy.value = false
+            res.onSuccess {
+                _events.tryEmit("প্রোফাইল ছবি সফলভাবে আপডেট হয়েছে।")
+                onComplete()
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "ছবি আপডেট করা যায়নি।")
+            }
+        }
+    }
+
+    // --- Backup & Restore (Admin protection so data is never lost) ---
+    fun buildBackupJson(): Pair<String, BackupStats> {
+        val members = (membersState.value as? UiState.Success)?.data.orEmpty()
+        val transactions = (transactionsState.value as? UiState.Success)?.data.orEmpty()
+        val polls = (pollsState.value as? UiState.Success)?.data.orEmpty()
+        val rules = (rulesState.value as? UiState.Success)?.data.orEmpty()
+        val contacts = (contactsState.value as? UiState.Success)?.data.orEmpty()
+        val paymentMethods = (paymentMethodsState.value as? UiState.Success)?.data.orEmpty()
+        val settings = settingsState.value
+
+        val json = SomitiBackupSerializer.exportToJson(
+            exportedBy = currentUserEmail,
+            settings = settings,
+            members = members,
+            transactions = transactions,
+            polls = polls,
+            rules = rules,
+            contacts = contacts,
+            paymentMethods = paymentMethods
+        )
+        val stats = BackupStats(
+            exportedAtMillis = System.currentTimeMillis(),
+            exportedBy = currentUserEmail,
+            memberCount = members.size,
+            transactionCount = transactions.size,
+            pollCount = polls.size,
+            ruleCount = rules.size,
+            contactCount = contacts.size,
+            paymentMethodCount = paymentMethods.size,
+            hasSettings = true
+        )
+        return json to stats
+    }
+
+    fun restoreFromBackup(parsed: ParsedBackup, onDone: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.restoreFromBackup(parsed)
+            _isBusy.value = false
+            result.onSuccess { count ->
+                _events.tryEmit("ব্যাকআপ থেকে $count টি তথ্য সফলভাবে পুনরুদ্ধার হয়েছে।")
+                onDone(count)
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "ব্যাকআপ পুনরুদ্ধার করা যায়নি।")
+            }
+        }
+    }
+
+    fun postMessage(message: String) {
+        _events.tryEmit(message)
     }
 
     private companion object {

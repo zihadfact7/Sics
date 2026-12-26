@@ -59,10 +59,16 @@ import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
 import com.example.R
 
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LocalAppStrings
+
 @Composable
 fun AuthScreen(
+    onToggleLanguage: () -> Unit,
     onAuthSuccess: () -> Unit
 ) {
+    val s = LocalAppStrings.current
+    val lang = s.language
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -106,6 +112,29 @@ fun AuthScreen(
                     .padding(horizontal = 24.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        onClick = onToggleLanguage,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.testTag("auth_language_toggle")
+                    ) {
+                        Text(
+                            text = if (lang == AppLanguage.BN) "English" else "বাংলা",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
                 // Hero Visual Card
                 Box(
                     modifier = Modifier
@@ -177,14 +206,14 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(28.dp))
 
                 Text(
-                    text = "নিরাপদভাবে লগইন করুন",
+                    text = s.authTitle,
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "আপনার Google অ্যাকাউন্ট দিয়ে প্রবেশ করে সমিতির হিসাব, ব্যক্তিগত জমা এবং পোল কার্যক্রম দেখুন।",
+                    text = s.authSubtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -205,18 +234,18 @@ fun AuthScreen(
                     ) {
                         AuthFeatureRow(
                             icon = Icons.Outlined.VerifiedUser,
-                            title = "অ্যাডমিন-নিয়ন্ত্রিত নিরাপত্তা",
-                            subtitle = "সদস্যরা শুধু নিজের হিসাব দেখবেন, পরিবর্তন করতে পারবেন না।"
+                            title = if (lang == AppLanguage.EN) "Admin-Controlled Security" else "অ্যাডমিন-নিয়ন্ত্রিত নিরাপত্তা",
+                            subtitle = if (lang == AppLanguage.EN) "Members have view-only access to society records." else "সদস্যরা শুধু নিজের হিসাব দেখবেন, পরিবর্তন করতে পারবেন না।"
                         )
                         AuthFeatureRow(
                             icon = Icons.Outlined.AccountBalanceWallet,
-                            title = "স্বচ্ছ আয়-ব্যয় ও তহবিল",
-                            subtitle = "তারিখ, খাত ও টাকার পরিমাণসহ লাইভ মোট তহবিল।"
+                            title = if (lang == AppLanguage.EN) "Shares & Automatic Fines" else "শেয়ার হিসাব ও স্বয়ংক্রিয় জরিমানা",
+                            subtitle = if (lang == AppLanguage.EN) "৳ 2,000 per share; flat ৳ 100 late fine applies after the 15th." else "প্রতি শেয়ার ৳ ২,০০০; ১৫ তারিখের পর নির্দিষ্ট ৳ ১০০ জরিমানা।"
                         )
                         AuthFeatureRow(
                             icon = Icons.Outlined.HowToVote,
-                            title = "সমিতির পোল ও মতামত",
-                            subtitle = "গুরুত্বপূর্ণ সিদ্ধান্তে সদস্যদের নিরাপদ ভোটিং।"
+                            title = if (lang == AppLanguage.EN) "Live Polls & Results" else "সমিতির পোল ও ফলাফল",
+                            subtitle = if (lang == AppLanguage.EN) "New polls appear on your home screen with notifications." else "নতুন পোল প্রকাশ হলেই হোমপেজে দেখাবে ও নোটিফিকেশন যাবে।"
                         )
                     }
                 }
@@ -280,7 +309,7 @@ fun AuthScreen(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("লগইন হচ্ছে...")
+                        Text(s.authLoading)
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Login,
@@ -289,7 +318,7 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Google দিয়ে লগইন করুন",
+                            text = s.authBtn,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -298,7 +327,7 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "নতুন সদস্য হলে লগইনের পর আপনার ইমেইলটি অ্যাডমিনকে দিন।",
+                    text = s.authHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center

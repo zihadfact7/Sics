@@ -14,47 +14,130 @@
     },
     "AuthorizedEmail": {
       "title": "AuthorizedEmail",
-      "description": "O(1) membership lookup table keyed by lowercase email.",
+      "description": "O(1) unique email registry keyed by lowercase email.",
       "type": "object",
       "properties": {
-        "email": { "type": "string", "description": "Lowercase Google email of the authorized member." },
+        "email": { "type": "string", "description": "Lowercase Google email of the member." },
         "memberId": { "type": "string", "description": "Linked document ID in /members." },
-        "active": { "type": "boolean", "description": "Whether membership access is active." },
+        "active": { "type": "boolean", "description": "Whether email reservation is active." },
         "addedBy": { "type": "string", "description": "Admin UID who added this email." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
       "required": ["email", "memberId", "active", "addedBy", "createdAt", "updatedAt"]
     },
+    "MemberPhone": {
+      "title": "MemberPhone",
+      "description": "O(1) unique phone number registry keyed by canonical normalized phone digits.",
+      "type": "object",
+      "properties": {
+        "phoneKey": { "type": "string", "description": "Normalized digits (e.g. 01712345678)." },
+        "memberId": { "type": "string", "description": "Linked document ID in /members." },
+        "active": { "type": "boolean", "description": "Whether phone reservation is active." },
+        "addedBy": { "type": "string", "description": "Admin UID who added this phone." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["phoneKey", "memberId", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "ApprovedUser": {
+      "title": "ApprovedUser",
+      "description": "Admin-approved Firebase Auth UID access gate. No member can read society data without this document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Approved Firebase Auth UID." },
+        "memberId": { "type": "string", "description": "Optional linked /members document ID." },
+        "email": { "type": "string", "description": "Verified or linked email." },
+        "phoneKey": { "type": "string", "description": "Normalized mobile number key." },
+        "approvedBy": { "type": "string", "description": "Admin UID who approved access." },
+        "approvedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["uid", "approvedBy", "approvedAt", "updatedAt"]
+    },
+    "LoginRequest": {
+      "title": "LoginRequest",
+      "description": "Member login/access request and secure password reset request pending admin approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID of the applicant." },
+        "googleEmail": { "type": "string", "description": "Verified Google token email for anti-impersonation check." },
+        "memberName": { "type": "string", "description": "Applicant full name." },
+        "memberCode": { "type": "string", "description": "Optional claimed society member code." },
+        "email": { "type": "string", "description": "Claimed lowercase Gmail address (optional if phone set)." },
+        "phone": { "type": "string", "description": "Display mobile number (optional if email set)." },
+        "phoneKey": { "type": "string", "description": "Normalized mobile number digits." },
+        "linkedMemberId": { "type": "string", "description": "Admin-linked /members document ID." },
+        "passwordSalt": { "type": "string", "description": "Base64 16-byte random salt." },
+        "passwordHash": { "type": "string", "description": "Base64 PBKDF2-HMAC-SHA256 derived key." },
+        "hashIterations": { "type": "integer", "description": "PBKDF2 iteration count." },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "description": "Admin approval status." },
+        "rejectReason": { "type": "string", "description": "Optional rejection reason written by admin." },
+        "hasPendingReset": { "type": "boolean", "description": "True when a password reset awaits admin approval." },
+        "pendingResetSalt": { "type": "string", "description": "Base64 salt for pending password reset." },
+        "pendingResetHash": { "type": "string", "description": "Base64 PBKDF2 hash for pending password reset." },
+        "pendingResetIterations": { "type": "integer", "description": "Iteration count for pending reset hash." },
+        "resetRequestedAt": { "type": "string", "format": "date-time", "description": "Timestamp of last reset request." },
+        "reviewedBy": { "type": "string", "description": "Admin UID who reviewed the request." },
+        "requestedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when submitted." },
+        "reviewedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when reviewed." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["uid", "googleEmail", "memberName", "passwordSalt", "passwordHash", "hashIterations", "status", "requestedAt", "updatedAt"]
+    },
+    "AuthAuditLog": {
+      "title": "AuthAuditLog",
+      "description": "Append-only immutable record of login attempts, access requests, approvals, rejections, and password resets.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "description": "Event action code." },
+        "actorUid": { "type": "string", "description": "UID who triggered this event." },
+        "actorEmail": { "type": "string", "description": "Email of the actor." },
+        "targetUid": { "type": "string", "description": "Affected user UID." },
+        "targetMemberId": { "type": "string", "description": "Optional linked member ID." },
+        "targetName": { "type": "string", "description": "Display name of affected user." },
+        "identifier": { "type": "string", "description": "Normalized Gmail or phone used." },
+        "note": { "type": "string", "description": "Optional concise detail." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["action", "actorUid", "createdAt"]
+    },
     "Member": {
       "title": "Member",
-      "description": "Society member account managed exclusively by admins.",
+      "description": "Society member account managed exclusively by admins, with unique Gmail and/or Mobile number.",
       "type": "object",
       "properties": {
         "memberCode": { "type": "string", "description": "Society member code (e.g. SM-001)." },
         "fullName": { "type": "string", "description": "Full display name of the member." },
-        "email": { "type": "string", "description": "Lowercase Google email used for login matching." },
-        "phone": { "type": "string", "description": "Optional phone number." },
+        "email": { "type": "string", "description": "Optional unique lowercase Gmail address." },
+        "phone": { "type": "string", "description": "Optional unique mobile number." },
+        "phoneKey": { "type": "string", "description": "Normalized unique phone digits." },
+        "linkedUid": { "type": "string", "description": "Admin-approved Firebase Auth UID." },
         "designation": { "type": "string", "description": "Role/title in the society." },
-        "monthlyTarget": { "type": "integer", "description": "Monthly deposit target in BDT." },
+        "shareCount": { "type": "integer", "description": "Number of shares owned (1 share = 2000 BDT/month)." },
+        "monthlyTarget": { "type": "integer", "description": "Monthly payable amount in BDT (shareCount * 2000)." },
         "totalDeposited": { "type": "integer", "description": "Cumulative deposited amount in BDT." },
+        "nidOrBirthReg": { "type": "string", "description": "Optional NID or Birth Registration number." },
+        "idDocImageBase64": { "type": "string", "description": "Optional compressed Base64 JPEG of NID/Birth-Reg card (<= 280KB)." },
+        "photoBase64": { "type": "string", "description": "Optional compressed Base64 JPEG profile photo (<= 140KB)." },
         "status": { "type": "string", "enum": ["active", "inactive"], "description": "Member status." },
         "note": { "type": "string", "description": "Optional admin note." },
         "createdBy": { "type": "string", "description": "Admin UID who created this record." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
-      "required": ["memberCode", "fullName", "email", "designation", "monthlyTarget", "totalDeposited", "status", "createdBy", "createdAt", "updatedAt"]
+      "required": ["memberCode", "fullName", "designation", "monthlyTarget", "totalDeposited", "status", "createdBy", "createdAt", "updatedAt"]
     },
     "LedgerTransaction": {
       "title": "LedgerTransaction",
-      "description": "Income or expense entry recorded by admin.",
+      "description": "Income or expense entry recorded by admin, optionally including late fine.",
       "type": "object",
       "properties": {
         "type": { "type": "string", "enum": ["income", "expense"], "description": "Transaction direction." },
         "category": { "type": "string", "description": "Income/expense category head (খাত)." },
         "title": { "type": "string", "description": "Short description of the entry." },
-        "amount": { "type": "integer", "description": "Amount in whole BDT (> 0)." },
+        "amount": { "type": "integer", "description": "Total amount in whole BDT (> 0)." },
+        "fineAmount": { "type": "integer", "description": "Optional 5% late fine included in amount." },
         "dateMillis": { "type": "integer", "description": "Transaction date in epoch milliseconds." },
         "memberId": { "type": "string", "description": "Optional linked member ID for deposits." },
         "memberName": { "type": "string", "description": "Optional linked member name." },
@@ -81,7 +164,7 @@
     },
     "PollVote": {
       "title": "PollVote",
-      "description": "Single immutable vote cast by an authenticated society member or admin.",
+      "description": "Single immutable vote cast by an approved society member or admin.",
       "type": "object",
       "properties": {
         "voterUid": { "type": "string", "description": "Firebase Auth UID of the voter." },
@@ -100,40 +183,104 @@
         "tagline": { "type": "string", "description": "Short society motto." },
         "address": { "type": "string", "description": "Optional society address." },
         "logoBase64": { "type": "string", "description": "Optional Base64-encoded small JPEG logo (<= 300KB)." },
+        "openingDeposit": { "type": "integer", "description": "Admin-adjusted base/opening total deposit in BDT synced with transactions." },
+        "openingExpense": { "type": "integer", "description": "Admin-adjusted base/opening project expense in BDT synced with transactions." },
         "updatedBy": { "type": "string", "description": "Admin UID who last updated settings." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
       "required": ["societyName", "updatedBy", "updatedAt"]
+    },
+    "SocietyRule": {
+      "title": "SocietyRule",
+      "description": "Official society rule, bylaw, policy, or term managed exclusively by admins.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Short rule headline." },
+        "body": { "type": "string", "description": "Full text of the rule, policy, or term." },
+        "category": { "type": "string", "description": "Optional rule category label." },
+        "orderIndex": { "type": "integer", "description": "Display order number (>= 0)." },
+        "createdBy": { "type": "string", "description": "Admin UID who created this rule." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["title", "body", "orderIndex", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SocietyContact": {
+      "title": "SocietyContact",
+      "description": "Society committee/responsible person contact entry managed exclusively by admins.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Full name of the responsible person." },
+        "designation": { "type": "string", "description": "Role/position in the society." },
+        "phone": { "type": "string", "description": "Phone number for direct calling." },
+        "whatsappPhone": { "type": "string", "description": "Optional separate WhatsApp number." },
+        "orderIndex": { "type": "integer", "description": "Display order (>= 0)." },
+        "createdBy": { "type": "string", "description": "Admin UID who created this contact." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["name", "designation", "phone", "orderIndex", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PaymentMethod": {
+      "title": "PaymentMethod",
+      "description": "Society bank account or mobile banking payment method managed exclusively by admins.",
+      "type": "object",
+      "properties": {
+        "methodType": { "type": "string", "enum": ["bank", "bkash", "nagad", "rocket", "other"], "description": "Payment channel type." },
+        "label": { "type": "string", "description": "Bank name or mobile banking label." },
+        "accountName": { "type": "string", "description": "Account holder or receiver name." },
+        "accountNumber": { "type": "string", "description": "Bank account or wallet number." },
+        "branchName": { "type": "string", "description": "Bank branch name if applicable." },
+        "instruction": { "type": "string", "description": "Optional payment instruction or note." },
+        "orderIndex": { "type": "integer", "description": "Display order (>= 0)." },
+        "createdBy": { "type": "string", "description": "Admin UID who created this payment method." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["methodType", "label", "accountNumber", "orderIndex", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PaymentSubmission": {
+      "title": "PaymentSubmission",
+      "description": "Member payment proof / transaction ID submission awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "description": "Linked /members document ID." },
+        "memberCode": { "type": "string", "description": "Member code for quick display." },
+        "memberName": { "type": "string", "description": "Member full name." },
+        "memberEmail": { "type": "string", "description": "Optional member email." },
+        "submittedByUid": { "type": "string", "description": "Firebase Auth UID of submitter." },
+        "methodId": { "type": "string", "description": "Selected payment method ID." },
+        "methodLabel": { "type": "string", "description": "Label of payment method used." },
+        "amount": { "type": "integer", "description": "Submitted amount in whole BDT (> 0)." },
+        "fineAmount": { "type": "integer", "description": "Optional fine portion included in amount." },
+        "transactionId": { "type": "string", "description": "Bank/mobile banking transaction reference ID." },
+        "senderNumber": { "type": "string", "description": "Optional sender mobile or account number." },
+        "note": { "type": "string", "description": "Optional member note." },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "description": "Approval status." },
+        "rejectReason": { "type": "string", "description": "Optional admin rejection reason." },
+        "reviewedBy": { "type": "string", "description": "Admin UID who reviewed the submission." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "reviewedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when reviewed." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": ["memberName", "submittedByUid", "methodLabel", "amount", "transactionId", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
-    "/admins/{uid}": {
-      "schema": { "$ref": "#/entities/Admin" },
-      "description": "Co-admin UID registry."
-    },
-    "/authorized_emails/{emailKey}": {
-      "schema": { "$ref": "#/entities/AuthorizedEmail" },
-      "description": "Email-to-member access gate for instant verification and revocation."
-    },
-    "/members/{memberId}": {
-      "schema": { "$ref": "#/entities/Member" },
-      "description": "Society member accounts managed exclusively by admins."
-    },
-    "/transactions/{transactionId}": {
-      "schema": { "$ref": "#/entities/LedgerTransaction" },
-      "description": "Society income, expense, and member deposit ledger entries."
-    },
-    "/polls/{pollId}": {
-      "schema": { "$ref": "#/entities/Poll" },
-      "description": "Society polls created by admins."
-    },
-    "/polls/{pollId}/votes/{voterUid}": {
-      "schema": { "$ref": "#/entities/PollVote" },
-      "description": "Per-user votes on a poll."
-    },
-    "/settings/{docId}": {
-      "schema": { "$ref": "#/entities/SocietySettings" },
-      "description": "Society branding document at /settings/society."
-    }
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Co-admin UID registry." },
+    "/authorized_emails/{emailKey}": { "schema": { "$ref": "#/entities/AuthorizedEmail" }, "description": "Unique lowercase email registry." },
+    "/member_phones/{phoneKey}": { "schema": { "$ref": "#/entities/MemberPhone" }, "description": "Unique normalized mobile number registry." },
+    "/approved_users/{uid}": { "schema": { "$ref": "#/entities/ApprovedUser" }, "description": "Admin-approved UID access gate." },
+    "/login_requests/{uid}": { "schema": { "$ref": "#/entities/LoginRequest" }, "description": "Member login & password-reset requests awaiting admin review." },
+    "/auth_audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuthAuditLog" }, "description": "Immutable append-only authentication & approval audit log." },
+    "/members/{memberId}": { "schema": { "$ref": "#/entities/Member" }, "description": "Society member accounts managed exclusively by admins." },
+    "/transactions/{transactionId}": { "schema": { "$ref": "#/entities/LedgerTransaction" }, "description": "Society income, expense, and member deposit ledger entries." },
+    "/polls/{pollId}": { "schema": { "$ref": "#/entities/Poll" }, "description": "Society polls created by admins." },
+    "/polls/{pollId}/votes/{voterUid}": { "schema": { "$ref": "#/entities/PollVote" }, "description": "Per-user votes on a poll." },
+    "/settings/{docId}": { "schema": { "$ref": "#/entities/SocietySettings" }, "description": "Society branding document at /settings/society." },
+    "/rules/{ruleId}": { "schema": { "$ref": "#/entities/SocietyRule" }, "description": "Official society rules, policies, and terms readable by approved members and editable by admins." },
+    "/contacts/{contactId}": { "schema": { "$ref": "#/entities/SocietyContact" }, "description": "Society responsible persons contact directory." },
+    "/payment_methods/{methodId}": { "schema": { "$ref": "#/entities/PaymentMethod" }, "description": "Society bank and mobile banking accounts." },
+    "/payment_submissions/{submissionId}": { "schema": { "$ref": "#/entities/PaymentSubmission" }, "description": "Member payment proofs awaiting admin verification and approval." }
   }
 }
