@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,8 +74,12 @@ import com.example.data.decodeBase64ToBitmap
 import com.example.data.encodeImageUriToBase64
 import com.example.data.formatDigits
 import com.example.data.formatMoney
+import com.example.ui.components.PreSubmitImagePreviewDialog
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Compact preview section shown at the bottom of Home (#29).
@@ -85,6 +90,7 @@ fun ProposedInvestmentsHomeSection(
     onOpenAll: () -> Unit
 ) {
     val s = LocalAppStrings.current
+    val isEn = s.language == AppLanguage.EN
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -95,8 +101,25 @@ fun ProposedInvestmentsHomeSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Lightbulb, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
-                Text(s.proposedInvestmentsTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Lightbulb,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    s.proposedInvestmentsTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
             }
             OutlinedButton(
                 onClick = onOpenAll,
@@ -109,28 +132,68 @@ fun ProposedInvestmentsHomeSection(
 
         if (proposals.isEmpty()) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                 onClick = onOpenAll,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = if (s.language == AppLanguage.EN) {
-                        "No proposed investments yet — tap to view or add."
-                    } else {
-                        "এখনো কোনো প্রস্তাবিত বিনিয়োগ নেই — দেখতে ট্যাপ করুন।"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Lightbulb,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = if (isEn) {
+                            "No proposed investments yet — tap to view or add."
+                        } else {
+                            "এখনো কোনো প্রস্তাবিত বিনিয়োগ নেই — দেখতে ট্যাপ করুন।"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         } else {
             proposals.take(2).forEach { p ->
+                val statusLabel = when (p.status) {
+                    "approved" -> if (isEn) "Approved" else "অনুমোদিত"
+                    "under_review" -> if (isEn) "In Review" else "পর্যালোচনায়"
+                    "rejected" -> if (isEn) "Declined" else "বাতিল"
+                    else -> if (isEn) "Proposed" else "প্রস্তাবিত"
+                }
+                val statusBg = when (p.status) {
+                    "approved" -> MaterialTheme.colorScheme.primaryContainer
+                    "under_review" -> MaterialTheme.colorScheme.secondaryContainer
+                    "rejected" -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.tertiaryContainer
+                }
+                val statusFg = when (p.status) {
+                    "approved" -> MaterialTheme.colorScheme.onPrimaryContainer
+                    "under_review" -> MaterialTheme.colorScheme.onSecondaryContainer
+                    "rejected" -> MaterialTheme.colorScheme.onErrorContainer
+                    else -> MaterialTheme.colorScheme.onTertiaryContainer
+                }
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                    shadowElevation = 1.dp,
                     onClick = onOpenAll,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -141,22 +204,60 @@ fun ProposedInvestmentsHomeSection(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(13.dp))
                                 .background(MaterialTheme.colorScheme.secondaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.LocationOn, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Icon(
+                                Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(p.location, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    p.location,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Surface(shape = RoundedCornerShape(50.dp), color = statusBg) {
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = statusFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
                                 "${InvestmentTypes.label(p.investmentType, s.language)} • ${formatMoney(p.proposedAmount, s.language)}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.secondary
                             )
                             if (p.expectedProfit.isNotBlank()) {
-                                Text(p.expectedProfit, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                Text(
+                                    p.expectedProfit,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -358,12 +459,30 @@ fun ProposedInvestmentsScreen(
         var docB64 by remember(existing) { mutableStateOf(existing?.docBase64 ?: "") }
         var docName by remember(existing) { mutableStateOf(existing?.docName ?: "") }
 
+        val scope = rememberCoroutineScope()
+        val isEn = s.language == AppLanguage.EN
+        var pendingProposalImgB64 by remember { mutableStateOf<String?>(null) }
+        var pendingProposalDocB64 by remember { mutableStateOf<String?>(null) }
+        var inspectProposalB64 by remember { mutableStateOf<Pair<String, String>?>(null) }
+
         val imgPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) encodeImageUriToBase64(context, uri, 800, 220_000, 310_000).onSuccess { imageB64 = it }
+            if (uri != null) {
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        encodeImageUriToBase64(context, uri, 800, 220_000, 310_000)
+                    }
+                    res.onSuccess { pendingProposalImgB64 = it }
+                }
+            }
         }
         val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) encodeImageUriToBase64(context, uri, 800, 220_000, 310_000).onSuccess {
-                docB64 = it; docName = "proposal_doc_${System.currentTimeMillis()}.jpg"
+            if (uri != null) {
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        encodeImageUriToBase64(context, uri, 800, 220_000, 310_000)
+                    }
+                    res.onSuccess { pendingProposalDocB64 = it }
+                }
             }
         }
 
@@ -406,6 +525,30 @@ fun ProposedInvestmentsScreen(
                         Text(if (docB64.isNotBlank()) "✓ ডকুমেন্ট" else "ডকুমেন্ট")
                     }
                 }
+                if (imageB64.isNotBlank() || docB64.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (imageB64.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    inspectProposalB64 = imageB64 to (if (isEn) "Proposal Photo" else "প্রস্তাবনার ছবি")
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (isEn) "Preview Photo" else "ছবি প্রিভিউ")
+                            }
+                        }
+                        if (docB64.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    inspectProposalB64 = docB64 to (if (isEn) "Proposal Document" else "প্রস্তাবনার ডকুমেন্ট")
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (isEn) "Preview Doc" else "ডকুমেন্ট প্রিভিউ")
+                            }
+                        }
+                    }
+                }
                 Button(
                     enabled = !isBusy && location.isNotBlank() && (amount.toLongOrNull() ?: 0L) > 0L,
                     onClick = {
@@ -423,6 +566,53 @@ fun ProposedInvestmentsScreen(
                 }
                 Spacer(Modifier.height(20.dp))
             }
+        }
+
+        pendingProposalImgB64?.let { b64 ->
+            PreSubmitImagePreviewDialog(
+                imageBase64 = b64,
+                title = if (isEn) "Verify Proposal Photo" else "প্রস্তাবনার ছবি যাচাই করুন",
+                isEn = isEn,
+                confirmLabel = if (isEn) "Attach Photo" else "যুক্ত করুন",
+                onChangeImage = {
+                    pendingProposalImgB64 = null
+                    imgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onConfirm = {
+                    imageB64 = b64
+                    pendingProposalImgB64 = null
+                },
+                onDismiss = { pendingProposalImgB64 = null }
+            )
+        }
+
+        pendingProposalDocB64?.let { b64 ->
+            PreSubmitImagePreviewDialog(
+                imageBase64 = b64,
+                title = if (isEn) "Verify Document" else "ডকুমেন্ট যাচাই করুন",
+                isEn = isEn,
+                confirmLabel = if (isEn) "Attach Document" else "যুক্ত করুন",
+                onChangeImage = {
+                    pendingProposalDocB64 = null
+                    docPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onConfirm = {
+                    docB64 = b64
+                    docName = "proposal_doc_${System.currentTimeMillis()}.jpg"
+                    pendingProposalDocB64 = null
+                },
+                onDismiss = { pendingProposalDocB64 = null }
+            )
+        }
+
+        inspectProposalB64?.let { (b64, title) ->
+            PreSubmitImagePreviewDialog(
+                imageBase64 = b64,
+                title = title,
+                isEn = isEn,
+                confirmLabel = null,
+                onDismiss = { inspectProposalB64 = null }
+            )
         }
     }
 }

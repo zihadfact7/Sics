@@ -5,6 +5,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -13,11 +14,13 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -39,6 +42,20 @@ class SomitiExtensionsRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("লগইন করা ছাড়া তথ্য সংরক্ষণ করা যাবে না।")
 
+    private fun <T> Flow<T>.retryTransient(maxAttempts: Long = 5L): Flow<T> =
+        retryWhen { cause, attempt ->
+            val fsErr = cause.findFirestoreError()
+            val retryable = fsErr != null &&
+                fsErr.code != FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                fsErr.code != FirebaseFirestoreException.Code.UNAUTHENTICATED
+            if (attempt < maxAttempts && auth.currentUser != null && retryable) {
+                delay(1500L * (attempt + 1L).coerceAtMost(4L))
+                true
+            } else {
+                false
+            }
+        }
+
     // --- 1. Public Member Profiles (sanitized sync from Member) ---
     fun observePublicMembers(): Flow<List<PublicMemberProfile>> = flow {
         emitAll(
@@ -53,6 +70,7 @@ class SomitiExtensionsRepository(
                     }.filter { !it.archived }
                         .sortedBy { it.memberCode }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -61,10 +79,14 @@ class SomitiExtensionsRepository(
         )
     }
 
-    suspend fun syncPublicMemberProfiles(members: List<Member>): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun syncPublicMemberProfiles(
+        members: List<Member>,
+        allActiveIds: Set<String> = members.filter { it.id.isNotBlank() && it.fullName.trim().length >= 2 }.map { it.id }.toSet(),
+        checkOrphans: Boolean = true
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            if (members.isEmpty()) return@withContext Result.success(Unit)
             val ops = members.filter { it.id.isNotBlank() && it.fullName.trim().length >= 2 }
+            if (ops.isEmpty() && !checkOrphans) return@withContext Result.success(Unit)
             ops.chunked(400).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { m ->
@@ -86,6 +108,28 @@ class SomitiExtensionsRepository(
                     batch.set(db.collection(COL_PUBLIC_MEMBERS).document(m.id), payload)
                 }
                 batch.commit().await()
+            }
+            if (checkOrphans) {
+                // Archive any stale orphan public_members doc no longer present in active /members
+                val existingPubSnap = db.collection(COL_PUBLIC_MEMBERS).get().await()
+                val orphanDocs = existingPubSnap.documents.filter { doc ->
+                    doc.id !in allActiveIds && doc.getBoolean("archived") != true
+                }
+                if (orphanDocs.isNotEmpty()) {
+                    orphanDocs.chunked(400).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { doc ->
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "archived" to true,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        batch.commit().await()
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -142,6 +186,7 @@ class SomitiExtensionsRepository(
                     }.filter { !it.archived }
                         .sortedByDescending { it.dateMillis }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -284,6 +329,7 @@ class SomitiExtensionsRepository(
                     }.filter { !it.archived }
                         .sortedByDescending { it.createdAt?.seconds ?: 0L }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -392,6 +438,7 @@ class SomitiExtensionsRepository(
                         )?.copy(id = doc.id)
                     }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -471,8 +518,9 @@ class SomitiExtensionsRepository(
             db.collection("transactions").document(tx.id),
             mapOf("archived" to archived, "updatedAt" to FieldValue.serverTimestamp())
         )
-        if (tx.incomeType && tx.memberId.isNotBlank() && tx.paymentKind != "loan" && tx.paymentKind != "loan_return") {
-            val delta = if (archived) -tx.amount else tx.amount
+        val savingsAmount = tx.savingsOnlyAmount
+        if (tx.incomeType && tx.memberId.isNotBlank() && !tx.loanType && !tx.lateFineType && savingsAmount > 0L) {
+            val delta = if (archived) -savingsAmount else savingsAmount
             batch.update(
                 db.collection("members").document(tx.memberId),
                 mapOf(
@@ -480,6 +528,18 @@ class SomitiExtensionsRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
+            val pubRef = db.collection(COL_PUBLIC_MEMBERS).document(tx.memberId)
+            val pubSnap = pubRef.get().await()
+            if (pubSnap.exists()) {
+                val safeTotal = ((pubSnap.getLong("totalDeposited") ?: 0L) + delta).coerceAtLeast(0L)
+                batch.update(
+                    pubRef,
+                    mapOf(
+                        "totalDeposited" to safeTotal,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
         }
         batch.commit().await()
         Unit

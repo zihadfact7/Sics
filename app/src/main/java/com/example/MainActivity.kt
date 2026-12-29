@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -15,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -82,6 +84,7 @@ import com.example.data.SomitiRepository
 import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.notifications.NotificationHelper
+import com.example.ui.SessionPreferences
 import com.example.ui.SomitiViewModel
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.MemberAccessRequestScreen
@@ -149,8 +152,11 @@ import com.example.ui.screens.InvestmentsScreen
 import com.example.ui.screens.MyAccountScreen
 import com.example.ui.screens.ProposedInvestmentsScreen
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.example.ui.components.AppMotion
+import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.pressBounce
+import com.example.ui.components.rememberScrollControlVisibilityState
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.screens.RankingScreen
 import com.example.ui.theme.AppThemeMode
@@ -180,6 +186,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        preferHighestRefreshRate()
         NotificationHelper.ensureChannel(this)
         NotificationHelper.scheduleDailyPaymentCheck(this)
         navTargetState.value = intent?.getStringExtra(NotificationHelper.EXTRA_NAV_TARGET)
@@ -188,8 +195,38 @@ class MainActivity : ComponentActivity() {
             val themePrefs = remember { ThemePreferences(applicationContext) }
             val currentLanguage by langPrefs.language.collectAsStateWithLifecycle()
             val currentThemeMode by themePrefs.themeMode.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDarkTheme = when (currentThemeMode) {
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.SYSTEM -> systemDark
+            }
+            // Keep system bar icon color strictly matched to the active app theme (#7)
+            LaunchedEffect(resolvedDarkTheme) {
+                if (resolvedDarkTheme) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        ),
+                        navigationBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
+                    )
+                }
+            }
             CompositionLocalProvider(LocalAppStrings provides stringsFor(currentLanguage)) {
-                SomitiKhataTheme(language = currentLanguage, themeMode = currentThemeMode) {
+                SomitiKhataTheme(
+                    language = currentLanguage,
+                    themeMode = currentThemeMode,
+                    darkTheme = resolvedDarkTheme
+                ) {
                     SomitiRootApp(
                         currentLanguage = currentLanguage,
                         currentThemeMode = currentThemeMode,
@@ -199,6 +236,28 @@ class MainActivity : ComponentActivity() {
                         onThemeModeChange = { themePrefs.setThemeMode(it) }
                     )
                 }
+            }
+        }
+    }
+
+    /** Gently request the display's highest refresh rate matching current resolution (60/90/120Hz). */
+    private fun preferHighestRefreshRate() {
+        runCatching {
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val active = currentDisplay.mode
+            val bestMode = currentDisplay.supportedModes
+                .filter { it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            if (bestMode.modeId != active.modeId) {
+                val params = window.attributes
+                params.preferredDisplayModeId = bestMode.modeId
+                window.attributes = params
             }
         }
     }
@@ -320,7 +379,8 @@ private fun AuthenticatedSomitiShell(
                     currentUserEmail = user.email.orEmpty(),
                     currentUserEmailVerified = user.isEmailVerified,
                     currentUserDisplayName = user.displayName.orEmpty(),
-                    extensionsRepository = extensionsRepo
+                    extensionsRepository = extensionsRepo,
+                    sessionPreferences = SessionPreferences(app)
                 )
             }
         }
@@ -337,6 +397,7 @@ private fun AuthenticatedSomitiShell(
     val memberPaymentSummaries by viewModel.memberPaymentSummaries.collectAsStateWithLifecycle()
     val transactionsUiState by viewModel.transactionsState.collectAsStateWithLifecycle()
     val fundSummary by viewModel.fundSummary.collectAsStateWithLifecycle()
+    val societyMemberCounts by viewModel.societyMemberCounts.collectAsStateWithLifecycle()
     val pollsUiState by viewModel.pollsState.collectAsStateWithLifecycle()
     val activePolls by viewModel.activePolls.collectAsStateWithLifecycle()
     val pollVotesMap by viewModel.pollVotesMap.collectAsStateWithLifecycle()
@@ -352,6 +413,7 @@ private fun AuthenticatedSomitiShell(
     val investments by viewModel.investmentsState.collectAsStateWithLifecycle()
     val proposedInvestments by viewModel.proposedInvestmentsState.collectAsStateWithLifecycle()
     val rankings by viewModel.memberRankings.collectAsStateWithLifecycle()
+    val rankBoardEntries by viewModel.rankBoardEntries.collectAsStateWithLifecycle()
     val loanTransactions by viewModel.loanTransactions.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -562,7 +624,7 @@ private fun AuthenticatedSomitiShell(
             var showCreatePollSheet by remember { mutableStateOf(false) }
 
             val anyOverlayOpen = showRulesScreen || showApprovalsScreen || showPollsScreen ||
-                showInvestmentsScreen || showProposedInvestmentsScreen || showRankingScreen
+                showInvestmentsScreen || showProposedInvestmentsScreen || showRankingScreen || showSettingsSheet
 
             BackHandler(enabled = currentTab != AppTab.HOME && !anyOverlayOpen) {
                 currentTab = AppTab.HOME
@@ -579,11 +641,16 @@ private fun AuthenticatedSomitiShell(
             val isDark = LocalIsDarkTheme.current
             val glassBg = if (isDark) GlassDarkSurface else GlassLightSurface
             val glassBorder = if (isDark) GlassDarkBorder else GlassLightBorder
+            val scrollControlState = rememberScrollControlVisibilityState()
+            LaunchedEffect(currentTab) {
+                scrollControlState.show()
+            }
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavRail = maxWidth >= 600.dp
 
                 Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     snackbarHost = {
                         SnackbarHost(
@@ -596,6 +663,7 @@ private fun AuthenticatedSomitiShell(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(top = innerPadding.calculateTopPadding())
+                            .nestedScroll(scrollControlState.nestedScrollConnection)
                     ) {
                         Row(modifier = Modifier.fillMaxSize()) {
                             if (useNavRail) {
@@ -635,17 +703,21 @@ private fun AuthenticatedSomitiShell(
                                             settings = settings,
                                             isAdmin = isAdmin,
                                             currentUserId = user.uid,
+                                            userDisplayName = user.displayName.orEmpty(),
                                             ownMember = ownMember,
                                             ownPaymentSummary = ownPaymentSummary,
                                             members = members,
                                             memberPaymentSummaries = memberPaymentSummaries,
                                             transactions = transactions,
                                             fundSummary = fundSummary,
+                                            societyActiveMembersCount = societyMemberCounts.first,
+                                            societyOverdueCount = societyMemberCounts.second,
                                             polls = polls,
                                             pollVotesMap = pollVotesMap,
                                             proposedInvestments = proposedInvestments,
                                             pendingApprovalCount = if (isAdmin) pendingLoginRequests.size else 0,
                                             pendingPaymentCount = if (isAdmin) pendingPaymentSubmissions.size else 0,
+                                            showFloatingControls = scrollControlState.isVisible,
                                             onOpenApprovals = { showApprovalsScreen = true },
                                             onOpenRules = { showRulesScreen = true },
                                             onOpenRanking = { showRankingScreen = true },
@@ -739,9 +811,9 @@ private fun AuthenticatedSomitiShell(
                                                 )
                                             },
                                             onDeleteMethod = { id -> viewModel.deletePaymentMethod(id) },
-                                            onSubmitProof = { method, customLabel, paymentKind, amount, fine, txId, sender, note, onDone ->
+                                            onSubmitProof = { method, customLabel, paymentKind, amount, fine, txId, sender, note, screenshotBase64, onDone ->
                                                 viewModel.submitPaymentProof(
-                                                    method, customLabel, paymentKind, amount, fine, txId, sender, note, onDone
+                                                    method, customLabel, paymentKind, amount, fine, txId, sender, note, screenshotBase64, onDone
                                                 )
                                             },
                                             onApproveSubmission = { sub -> viewModel.approvePaymentSubmission(sub) },
@@ -757,6 +829,7 @@ private fun AuthenticatedSomitiShell(
                                             transactions = transactions,
                                             submissions = paymentSubmissions,
                                             onOpenSettings = { showSettingsSheet = true },
+                                            onOpenRules = { showRulesScreen = true },
                                             onOpenPayment = { currentTab = AppTab.PAYMENT },
                                             onOpenRanking = { showRankingScreen = true },
                                             onUpdateProfilePhoto = { memberId, b64 ->
@@ -768,25 +841,37 @@ private fun AuthenticatedSomitiShell(
                             }
                         }
 
-                        // Floating Contact Popup Trigger (#24) above Bottom Nav Bar
-                        FloatingActionButton(
-                            onClick = { showContactsSheet = true },
-                            shape = RoundedCornerShape(18.dp),
-                            containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary,
-                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+                        // High-contrast, modern elevated Contact Trigger (replaces faint Liquid Glass)
+                        AnimatedVisibility(
+                            visible = scrollControlState.isVisible,
+                            enter = AppMotion.floatingEnter,
+                            exit = AppMotion.floatingExit,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .navigationBarsPadding()
                                 .padding(end = 16.dp, bottom = if (useNavRail) 20.dp else 88.dp)
-                                .size(50.dp)
-                                .testTag("floating_contact_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Call,
-                                contentDescription = s.navContact,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            Surface(
+                                onClick = { showContactsSheet = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                                shadowElevation = 10.dp,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .pressBounce(0.92f)
+                                    .testTag("floating_contact_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Call,
+                                        contentDescription = s.navContact,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
 
                         // Translucent Liquid Glass Floating Bottom Navigation Bar (#17)
@@ -859,15 +944,19 @@ private fun AuthenticatedSomitiShell(
                     isAdmin = isAdmin,
                     contacts = contacts,
                     isBusy = isBusy,
-                    onSaveContact = { existing, name, desig, phone, waPhone, order, onDone ->
-                        viewModel.saveContact(existing, name, desig, phone, waPhone, order, onDone)
+                    onSaveContact = { existing, name, desig, phone, waPhone, order, photoBase64, onDone ->
+                        viewModel.saveContact(existing, name, desig, phone, waPhone, order, photoBase64, onDone)
                     },
                     onDeleteContact = { id -> viewModel.deleteContact(id) },
                     onDismiss = { showContactsSheet = false }
                 )
             }
 
-            if (showSettingsSheet) {
+            AnimatedVisibility(
+                visible = showSettingsSheet,
+                enter = AppMotion.overlayEnter,
+                exit = AppMotion.overlayExit
+            ) {
                 SocietySettingsSheet(
                     isAdmin = isAdmin,
                     settings = settings,
@@ -969,7 +1058,9 @@ private fun AuthenticatedSomitiShell(
                 exit = AppMotion.overlayExit
             ) {
                 RankingScreen(
-                    rankings = rankings,
+                    rankBoardEntries = rankBoardEntries,
+                    publicMembers = publicMembers,
+                    fallbackRankings = rankings,
                     onBack = { showRankingScreen = false }
                 )
             }
@@ -1118,7 +1209,7 @@ private fun AuthenticatedSomitiShell(
                         depositMember = null
                         depositPaymentSummary = null
                     },
-                    onSave = { type, category, title, amount, fineAmount, dateMillis, linkedMember ->
+                    onSave = { type, category, title, amount, fineAmount, dateMillis, linkedMember, paymentMethod, receivedBy, proofBase64 ->
                         viewModel.saveTransaction(
                             existingTx = editingTx,
                             type = type,
@@ -1127,7 +1218,10 @@ private fun AuthenticatedSomitiShell(
                             amount = amount,
                             fineAmount = fineAmount,
                             dateMillis = dateMillis,
-                            linkedMember = linkedMember
+                            linkedMember = linkedMember,
+                            paymentMethod = paymentMethod,
+                            receivedBy = receivedBy,
+                            proofBase64 = proofBase64
                         ) {
                             showTxSheet = false
                             editingTx = null

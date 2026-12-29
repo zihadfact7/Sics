@@ -5,8 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +35,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Badge
-import androidx.compose.material.icons.outlined.Chat
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContactPhone
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -38,7 +45,6 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -50,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,13 +67,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import com.example.R
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.SocietyContact
+import com.example.data.decodeBase64ToBitmap
+import com.example.data.encodeImageUriToBase64
 import com.example.data.formatDigits
 import com.example.security.ContactNormalizer
 import com.example.ui.components.ConfirmDeleteDialog
@@ -91,6 +104,7 @@ fun ContactsBottomSheet(
         phone: String,
         whatsappPhone: String,
         orderIndex: Long,
+        photoBase64: String,
         onComplete: () -> Unit
     ) -> Unit,
     onDeleteContact: (String) -> Unit,
@@ -129,6 +143,7 @@ fun ContactsScreen(
         phone: String,
         whatsappPhone: String,
         orderIndex: Long,
+        photoBase64: String,
         onComplete: () -> Unit
     ) -> Unit,
     onDeleteContact: (String) -> Unit
@@ -148,10 +163,13 @@ fun ContactsScreen(
                     .widthIn(max = 760.dp)
                     .fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
                         Text(
                             text = if (isEn) "Contact" else "যোগাযোগ",
                             style = MaterialTheme.typography.headlineMedium,
@@ -161,7 +179,7 @@ fun ContactsScreen(
                             text = if (isEn) {
                                 "${contacts.size} responsible person(s) • Direct Call & WhatsApp"
                             } else {
-                                "সমিতির দায়িত্বশীল ব্যক্তিবর্গ (${formatDigits(contacts.size.toString(), lang)} জন) • সরাসরি কল ও WhatsApp"
+                                "দায়িত্বশীল ব্যক্তিবর্গ (${formatDigits(contacts.size.toString(), lang)} জন) • কল ও WhatsApp"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -236,8 +254,8 @@ fun ContactsScreen(
                 showEditor = false
                 editingContact = null
             },
-            onSave = { name, desig, phone, waPhone, order ->
-                onSaveContact(editingContact, name, desig, phone, waPhone, order) {
+            onSave = { name, desig, phone, waPhone, order, photoBase64 ->
+                onSaveContact(editingContact, name, desig, phone, waPhone, order, photoBase64) {
                     showEditor = false
                     editingContact = null
                 }
@@ -270,18 +288,24 @@ private fun ContactCard(
     onDelete: () -> Unit
 ) {
     val initial = contact.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "C"
+    val avatarBitmap = remember(contact.photoBase64) {
+        if (contact.photoBase64.isNotBlank()) decodeBase64ToBitmap(contact.photoBase64) else null
+    }
+    val isDark = LocalIsDarkTheme.current
+    val waBg = if (isDark) WhatsAppGreenDark else WhatsAppGreenLight
+    val waFg = if (isDark) WhatsAppOnGreenDark else Color.White
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("contact_card_${contact.id}"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f))
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isAdmin) 4.dp else 0.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -289,49 +313,112 @@ private fun ContactCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = initial,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap.asImageBitmap(),
+                            contentDescription = contact.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = initial,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = contact.name,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = contact.designation,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = contact.designation,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                     Text(
                         text = contact.phone,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                if (isAdmin) {
-                    Row {
+                // Inline Call & WhatsApp compact action icons for non-admin
+                if (!isAdmin) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onCall,
+                            modifier = Modifier.testTag("call_contact_${contact.id}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Call,
+                                    contentDescription = if (isEn) "Call" else "কল করুন",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onWhatsApp,
+                            modifier = Modifier.testTag("whatsapp_contact_${contact.id}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF25D366).copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_whatsapp),
+                                    contentDescription = "WhatsApp",
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = onEdit,
                             modifier = Modifier.testTag("edit_contact_${contact.id}")
@@ -339,7 +426,8 @@ private fun ContactCard(
                             Icon(
                                 imageVector = Icons.Outlined.Edit,
                                 contentDescription = if (isEn) "Edit" else "সম্পাদনা",
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         IconButton(
@@ -349,51 +437,75 @@ private fun ContactCard(
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
                                 contentDescription = if (isEn) "Delete" else "মুছুন",
-                                tint = MaterialTheme.colorScheme.error
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onCall,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("call_contact_${contact.id}"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
+            if (isAdmin) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isEn) "Call" else "কল করুন", fontWeight = FontWeight.SemiBold)
-                }
-                val isDark = LocalIsDarkTheme.current
-                val waBg = if (isDark) WhatsAppGreenDark else WhatsAppGreenLight
-                val waFg = if (isDark) WhatsAppOnGreenDark else Color.White
-                Button(
-                    onClick = onWhatsApp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("whatsapp_contact_${contact.id}"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = waBg,
-                        contentColor = waFg
-                    )
-                ) {
-                    Icon(Icons.Outlined.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("WhatsApp", fontWeight = FontWeight.Bold)
+                    Surface(
+                        onClick = onCall,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("call_contact_${contact.id}")
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Call,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isEn) "Call" else "কল করুন",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onWhatsApp,
+                        shape = RoundedCornerShape(10.dp),
+                        color = waBg,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("whatsapp_contact_${contact.id}")
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_whatsapp),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "WhatsApp",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = waFg
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -408,15 +520,47 @@ private fun ContactEditorSheet(
     isEn: Boolean,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onSave: (name: String, designation: String, phone: String, whatsappPhone: String, orderIndex: Long) -> Unit
+    onSave: (
+        name: String,
+        designation: String,
+        phone: String,
+        whatsappPhone: String,
+        orderIndex: Long,
+        photoBase64: String
+    ) -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
     var designation by remember(existing) { mutableStateOf(existing?.designation.orEmpty()) }
     var phone by remember(existing) { mutableStateOf(existing?.phone.orEmpty()) }
     var whatsappPhone by remember(existing) { mutableStateOf(existing?.whatsappPhone.orEmpty()) }
     var orderText by remember(existing) { mutableStateOf((existing?.orderIndex ?: defaultOrder).toString()) }
+    var photoBase64 by remember(existing) { mutableStateOf(existing?.photoBase64.orEmpty()) }
     var errorText by remember { mutableStateOf<String?>(null) }
+
+    val previewBitmap = remember(photoBase64) {
+        if (photoBase64.isNotBlank()) decodeBase64ToBitmap(photoBase64) else null
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            encodeImageUriToBase64(
+                context = context,
+                uri = uri,
+                maxDim = 256,
+                maxBytes = 90_000,
+                maxBase64Len = 135_000
+            ).onSuccess { encoded ->
+                photoBase64 = encoded
+                errorText = null
+            }.onFailure { err ->
+                errorText = err.message ?: if (isEn) "Could not load photo." else "ছবি লোড করা যায়নি।"
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -440,6 +584,90 @@ private fun ContactEditorSheet(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
+
+            // Optional contact photo picker row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
+                        .clickable {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        .testTag("contact_photo_picker"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap.asImageBitmap(),
+                            contentDescription = if (isEn) "Contact photo" else "যোগাযোগের ছবি",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.CameraAlt,
+                            contentDescription = if (isEn) "Add photo" else "ছবি যোগ করুন",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (isEn) "Photo (Optional)" else "ছবি (ঐচ্ছিক)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.height(48.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp)
+                        ) {
+                            Text(
+                                text = if (photoBase64.isBlank()) {
+                                    if (isEn) "Upload Photo" else "ছবি আপলোড"
+                                } else {
+                                    if (isEn) "Change" else "পরিবর্তন"
+                                },
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        if (photoBase64.isNotBlank()) {
+                            TextButton(
+                                onClick = { photoBase64 = "" },
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    if (isEn) "Remove" else "মুছুন",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = name,
@@ -479,7 +707,13 @@ private fun ContactEditorSheet(
                 onValueChange = { whatsappPhone = it.take(30) },
                 label = { Text(if (isEn) "WhatsApp Number (optional)" else "WhatsApp নম্বর (ঐচ্ছিক)") },
                 placeholder = { Text(if (isEn) "Leave blank to use mobile number" else "ফাঁকা রাখলে মোবাইল নম্বরটিই ব্যবহৃত হবে") },
-                leadingIcon = { Icon(Icons.Outlined.Chat, contentDescription = null) },
+                leadingIcon = {
+                    Image(
+                        painter = painterResource(R.drawable.ic_whatsapp),
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -527,7 +761,8 @@ private fun ContactEditorSheet(
                                     designation.trim(),
                                     phone.trim(),
                                     whatsappPhone.trim(),
-                                    orderText.toLongOrNull() ?: defaultOrder
+                                    orderText.toLongOrNull() ?: defaultOrder,
+                                    photoBase64
                                 )
                             }
                         }

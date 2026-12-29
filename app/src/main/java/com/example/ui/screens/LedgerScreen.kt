@@ -24,9 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -57,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +79,10 @@ import com.example.data.formatMoney
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.FundSummaryHeroCard
+import com.example.ui.components.PreSubmitImagePreviewDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.components.ReadOnlyNoticeBanner
 import com.example.ui.components.TransactionRowCard
 import com.example.data.formatDigits
@@ -115,7 +124,8 @@ fun LedgerScreen(
             LedgerFilter.EXPENSE -> transactions.filter { !it.incomeType && !it.loanType }
             LedgerFilter.LOANS -> transactions.filter { it.loanType }
             LedgerFilter.MINE -> transactions.filter {
-                it.memberEmail.equals(currentUserEmail, ignoreCase = true)
+                currentUserEmail.isNotBlank() &&
+                    it.memberEmail.equals(currentUserEmail, ignoreCase = true)
             }
         }
     }
@@ -267,7 +277,11 @@ fun LedgerScreen(
                         )
                     }
                 } else if (filter == LedgerFilter.LOANS) {
-                    items(filtered, key = { it.id }) { tx ->
+                    items(
+                        items = filtered,
+                        key = { it.id },
+                        contentType = { "loan_row" }
+                    ) { tx ->
                         val isReturnEntry = tx.paymentKind == "loan_return"
                         val remaining = (tx.amount - tx.returnedAmount).coerceAtLeast(0L)
                         Surface(
@@ -350,7 +364,11 @@ fun LedgerScreen(
                         }
                     }
                 } else {
-                    items(filtered, key = { it.id }) { tx ->
+                    items(
+                        items = filtered,
+                        key = { it.id },
+                        contentType = { "tx_row" }
+                    ) { tx ->
                         TransactionRowCard(
                             transaction = tx,
                             onClick = if (isAdmin) ({ onTransactionClick(tx) }) else null
@@ -433,12 +451,17 @@ fun TransactionEditorSheet(
         amount: Long,
         fineAmount: Long,
         dateMillis: Long,
-        linkedMember: Member?
+        linkedMember: Member?,
+        paymentMethod: String,
+        receivedBy: String,
+        proofBase64: String
     ) -> Unit,
     onDelete: (LedgerTransaction) -> Unit
 ) {
     val s = LocalAppStrings.current
     val lang = s.language
+    val isEn = lang == AppLanguage.EN
+    val context = androidx.compose.ui.platform.LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var type by remember(existingTx, initialType) { mutableStateOf(existingTx?.type ?: initialType) }
@@ -453,7 +476,7 @@ fun TransactionEditorSheet(
         mutableStateOf(
             existingTx?.title
                 ?: if (preselectedMember != null) {
-                    if (lang == AppLanguage.EN) "${preselectedMember.fullName} Monthly Savings"
+                    if (isEn) "${preselectedMember.fullName} Monthly Savings"
                     else "${preselectedMember.fullName}-এর মাসিক শেয়ার সঞ্চয়"
                 } else ""
         )
@@ -485,9 +508,21 @@ fun TransactionEditorSheet(
             preselectedMember ?: members.firstOrNull { it.id == existingTx?.memberId }
         )
     }
+    var paymentMethod by remember(existingTx) {
+        mutableStateOf(existingTx?.paymentMethod.orEmpty())
+    }
+    var receivedBy by remember(existingTx) {
+        mutableStateOf(existingTx?.receivedBy.orEmpty())
+    }
+    var proofBase64 by remember(existingTx) {
+        mutableStateOf(existingTx?.proofBase64.orEmpty())
+    }
+    var proofError by remember { mutableStateOf<String?>(null) }
+
     var showDatePicker by remember { mutableStateOf(false) }
-    var categoryExpanded by remember { mutableStateOf(false) }
-    var memberExpanded by remember { mutableStateOf(false) }
+    var showCategorySuggestions by remember { mutableStateOf(false) }
+    var showMemberSuggestions by remember { mutableStateOf(false) }
+    var memberSearchQuery by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -496,6 +531,65 @@ fun TransactionEditorSheet(
     } else {
         IncomeExpenseCategories.expenseCategories
     }
+    val filteredCategories = remember(category, availableCategories) {
+        val q = category.trim()
+        if (q.isEmpty() || q in availableCategories) availableCategories
+        else availableCategories.filter { it.contains(q, ignoreCase = true) }.ifEmpty { availableCategories }
+    }
+    val filteredMembers = remember(memberSearchQuery, members) {
+        val q = memberSearchQuery.trim()
+        if (q.isEmpty()) members
+        else members.filter {
+            it.fullName.contains(q, ignoreCase = true) ||
+                it.memberCode.contains(q, ignoreCase = true) ||
+                it.phone.contains(q, ignoreCase = true)
+        }
+    }
+
+    val isMonthlySavingsCollection = remember(type, category) {
+        type == "income" && (
+            category.trim() == "মাসিক শেয়ার সঞ্চয়" ||
+                category.contains("মাসিক", ignoreCase = true) ||
+                category.contains("monthly", ignoreCase = true)
+            )
+    }
+
+    val scope = rememberCoroutineScope()
+    var pendingProofPreviewBase64 by remember { mutableStateOf<String?>(null) }
+    var inspectProofBase64 by remember { mutableStateOf<String?>(null) }
+    var isEncodingProof by remember { mutableStateOf(false) }
+
+    val proofBitmap = remember(proofBase64) {
+        if (proofBase64.isNotBlank()) com.example.data.decodeBase64ToBitmap(proofBase64) else null
+    }
+    val proofPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            isEncodingProof = true
+            proofError = null
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    com.example.data.encodeImageUriToBase64(
+                        context = context,
+                        uri = uri,
+                        maxDim = 800,
+                        maxBytes = 180_000,
+                        maxBase64Len = 260_000
+                    )
+                }
+                isEncodingProof = false
+                res.onSuccess { encoded ->
+                    pendingProofPreviewBase64 = encoded
+                    proofError = null
+                }.onFailure { err ->
+                    proofError = err.message ?: if (isEn) "Could not load document image." else "ছবি বা ডকুমেন্ট লোড করা যায়নি।"
+                }
+            }
+        }
+    }
+
+    val fieldShape = RoundedCornerShape(14.dp)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -507,19 +601,27 @@ fun TransactionEditorSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)
         ) {
+            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (existingTx == null) s.addLedgerTitle else s.editLedgerTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (existingTx == null) s.addLedgerTitle else s.editLedgerTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = if (isEn) "Record accurate society income & expense" else "সমিতির নির্ভুল আয়-ব্যয়ের হিসাব সংরক্ষণ করুন",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (existingTx != null) {
                     IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(
@@ -531,6 +633,7 @@ fun TransactionEditorSheet(
                 }
             }
 
+            // Transaction Type Segmented Switch
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = type == "income",
@@ -541,38 +644,52 @@ fun TransactionEditorSheet(
                         }
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                ) { Text(s.incomeTab) }
+                ) { Text(s.incomeTab, fontWeight = FontWeight.Bold) }
                 SegmentedButton(
                     selected = type == "expense",
                     onClick = {
                         type = "expense"
                         selectedMember = null
                         fineAmountText = ""
+                        paymentMethod = ""
+                        receivedBy = ""
+                        proofBase64 = ""
                         if (category !in IncomeExpenseCategories.expenseCategories) {
                             category = IncomeExpenseCategories.expenseCategories.first()
                         }
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                ) { Text(s.expenseTab) }
+                ) { Text(s.expenseTab, fontWeight = FontWeight.Bold) }
             }
 
+            // Date Picker Card
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { showDatePicker = true },
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                shape = fieldShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CalendarMonth,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CalendarMonth,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
                             text = s.dateLabel,
@@ -581,84 +698,482 @@ fun TransactionEditorSheet(
                         )
                         Text(
                             text = formatLocalizedDate(dateMillis, lang),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
-            ExposedDropdownMenuBox(
-                expanded = categoryExpanded,
-                onExpandedChange = { categoryExpanded = it }
-            ) {
+            // Category Field with INLINE non-dismissing suggestions list (fixes disappearing popup bug!)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = category,
-                    onValueChange = { category = it },
+                    onValueChange = {
+                        category = it
+                        showCategorySuggestions = true
+                    },
                     label = { Text(s.categoryLabel) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
+                    shape = fieldShape,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showCategorySuggestions = !showCategorySuggestions },
+                            modifier = Modifier.testTag("tx_category_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (showCategorySuggestions) Icons.Rounded.KeyboardArrowUp
+                                else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isEn) "Show categories" else "খাতের তালিকা"
+                            )
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .menuAnchor(MenuAnchorType.PrimaryEditable),
+                        .testTag("tx_category_input"),
                     singleLine = true
                 )
-                ExposedDropdownMenu(
-                    expanded = categoryExpanded,
-                    onDismissRequest = { categoryExpanded = false }
-                ) {
-                    availableCategories.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option) },
-                            onClick = {
-                                category = option
-                                categoryExpanded = false
+
+                androidx.compose.animation.AnimatedVisibility(visible = showCategorySuggestions) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isEn) "Suggestions" else "প্রস্তাবিত খাত",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                TextButton(
+                                    onClick = { showCategorySuggestions = false },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(if (isEn) "Hide" else "লুকান", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
-                        )
+                            filteredCategories.forEach { option ->
+                                val isSelected = category == option
+                                Surface(
+                                    onClick = {
+                                        category = option
+                                        showCategorySuggestions = false
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
+            // Member Selector with INLINE searchable list (never vanishes on screen touch!)
             if (type == "income" && members.isNotEmpty()) {
-                ExposedDropdownMenuBox(
-                    expanded = memberExpanded,
-                    onExpandedChange = { memberExpanded = it }
-                ) {
-                    OutlinedTextField(
-                        value = selectedMember?.let { "${it.fullName} (${it.memberCode})" } ?: s.generalIncomeNoMember,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text(s.optionalMemberLabel) },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = memberExpanded) },
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        onClick = { showMemberSuggestions = !showMemberSuggestions },
+                        shape = fieldShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(
+                            width = if (showMemberSuggestions) 1.5.dp else 1.dp,
+                            color = if (showMemberSuggestions) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                    )
-                    ExposedDropdownMenu(
-                        expanded = memberExpanded,
-                        onDismissRequest = { memberExpanded = false }
+                            .testTag("tx_member_selector")
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(s.generalIncomeNoMember) },
-                            onClick = {
-                                selectedMember = null
-                                memberExpanded = false
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = s.optionalMemberLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = selectedMember?.let { "${it.fullName} (${it.memberCode})" }
+                                        ?: s.generalIncomeNoMember,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
-                        )
-                        members.forEach { member ->
-                            DropdownMenuItem(
-                                text = { Text("${member.fullName} (${member.memberCode})") },
-                                onClick = {
-                                    selectedMember = member
-                                    if (title.isBlank()) {
-                                        title = if (lang == AppLanguage.EN) "${member.fullName} Monthly Savings"
-                                        else "${member.fullName}-এর মাসিক শেয়ার সঞ্চয়"
-                                    }
-                                    if (amountText.isBlank()) {
-                                        amountText = member.effectiveMonthlyTarget.toString()
-                                    }
-                                    memberExpanded = false
-                                }
+                            Icon(
+                                imageVector = if (showMemberSuggestions) Icons.Rounded.KeyboardArrowUp
+                                else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(visible = showMemberSuggestions) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = memberSearchQuery,
+                                    onValueChange = { memberSearchQuery = it },
+                                    placeholder = {
+                                        Text(if (isEn) "Search member name or ID..." else "নাম বা আইডি দিয়ে খুঁজুন...")
+                                    },
+                                    shape = RoundedCornerShape(11.dp),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Surface(
+                                    onClick = {
+                                        selectedMember = null
+                                        showMemberSuggestions = false
+                                        memberSearchQuery = ""
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selectedMember == null) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = s.generalIncomeNoMember,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp * minOf(filteredMembers.size, 5))
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    filteredMembers.forEach { member ->
+                                        val isPicked = selectedMember?.id == member.id
+                                        Surface(
+                                            onClick = {
+                                                selectedMember = member
+                                                if (title.isBlank()) {
+                                                    title = if (isEn) "${member.fullName} Monthly Savings"
+                                                    else "${member.fullName}-এর মাসিক শেয়ার সঞ্চয়"
+                                                }
+                                                if (amountText.isBlank()) {
+                                                    amountText = member.effectiveMonthlyTarget.toString()
+                                                }
+                                                showMemberSuggestions = false
+                                                memberSearchQuery = ""
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isPicked) MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${member.fullName} (${member.memberCode})",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = formatMoney(member.effectiveMonthlyTarget, lang),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Dynamic Payment Method Section for Monthly Savings Collection
+            androidx.compose.animation.AnimatedVisibility(visible = isMonthlySavingsCollection) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = if (isEn) "Payment Method" else "পেমেন্ট মাধ্যম নির্বাচন করুন",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        val methods = listOf(
+                            "hand_cash" to (if (isEn) "Hand Cash" else "Hand Cash (নগদ)"),
+                            "bank" to "Bank",
+                            "bkash" to "bKash",
+                            "nagad" to "Nagad"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            methods.take(2).forEach { (key, label) ->
+                                val active = paymentMethod == key
+                                Surface(
+                                    onClick = {
+                                        paymentMethod = key
+                                        if (key == "hand_cash") {
+                                            proofBase64 = ""
+                                            proofError = null
+                                        } else {
+                                            receivedBy = ""
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (active) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (active) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("tx_method_$key")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (active) MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            methods.drop(2).forEach { (key, label) ->
+                                val active = paymentMethod == key
+                                Surface(
+                                    onClick = {
+                                        paymentMethod = key
+                                        receivedBy = ""
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (active) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (active) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("tx_method_$key")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (active) MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Hand Cash -> Who received the money?
+                        androidx.compose.animation.AnimatedVisibility(visible = paymentMethod == "hand_cash") {
+                            OutlinedTextField(
+                                value = receivedBy,
+                                onValueChange = { receivedBy = it.take(80) },
+                                label = {
+                                    Text(if (isEn) "Who received the money?" else "কার কাছে টাকা দেওয়া হয়েছে?")
+                                },
+                                placeholder = {
+                                    Text(if (isEn) "Enter receiver's name" else "গ্রহণকারীর নাম লিখুন")
+                                },
+                                shape = fieldShape,
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tx_received_by_input")
+                            )
+                        }
+
+                        // Bank / bKash / Nagad -> Payment Document / Screenshot Upload
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = paymentMethod == "bank" || paymentMethod == "bkash" || paymentMethod == "nagad"
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = if (isEn) "Payment Document / Screenshot" else "পেমেন্ট ডকুমেন্ট / স্ক্রিনশট আপলোড",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (proofBitmap != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            androidx.compose.foundation.Image(
+                                                bitmap = proofBitmap.asImageBitmap(),
+                                                contentDescription = if (isEn) "Payment proof" else "পেমেন্ট প্রমাণ",
+                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(58.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { inspectProofBase64 = proofBase64 }
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (isEn) "Document attached" else "ডকুমেন্ট যুক্ত হয়েছে",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Text(
+                                                    text = if (isEn) "Tap thumbnail to preview" else "দেখতে ছবিতে ট্যাপ করুন",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            proofPicker.launch(
+                                                                androidx.activity.result.PickVisualMediaRequest(
+                                                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                                                )
+                                                            )
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                    ) {
+                                                        Text(if (isEn) "Change" else "পরিবর্তন")
+                                                    }
+                                                    TextButton(
+                                                        onClick = { proofBase64 = "" },
+                                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                                    ) {
+                                                        Text(
+                                                            if (isEn) "Remove" else "মুছুন",
+                                                            color = MaterialTheme.colorScheme.error
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            proofPicker.launch(
+                                                androidx.activity.result.PickVisualMediaRequest(
+                                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                                )
+                                            )
+                                        },
+                                        enabled = !isEncodingProof,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp)
+                                            .testTag("tx_upload_proof_button")
+                                    ) {
+                                        if (isEncodingProof) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isEn) "Loading preview..." else "প্রিভিউ লোড হচ্ছে...",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CameraAlt,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isEn) "Upload Screenshot / Document" else "স্ক্রিনশট বা ডকুমেন্ট আপলোড করুন",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                                if (proofError != null) {
+                                    Text(
+                                        text = proofError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -670,7 +1185,7 @@ fun TransactionEditorSheet(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
                 ) {
                     Text(
-                        text = if (lang == AppLanguage.EN) {
+                        text = if (isEn) {
                             "Auto-filled flat late fine: ${formatMoney(preselectedPaymentSummary.fineAmount, lang)} included in total ${formatMoney(preselectedPaymentSummary.totalRemainingDue, lang)}."
                         } else {
                             "নির্দিষ্ট জরিমানা (${formatMoney(preselectedPaymentSummary.fineAmount, lang)}) সহ মোট বকেয়া ${formatMoney(preselectedPaymentSummary.totalRemainingDue, lang)} স্বয়ংক্রিয়ভাবে বসানো হয়েছে।"
@@ -686,6 +1201,7 @@ fun TransactionEditorSheet(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text(s.descriptionLabel) },
+                shape = fieldShape,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("tx_title_input"),
@@ -696,6 +1212,7 @@ fun TransactionEditorSheet(
                 value = amountText,
                 onValueChange = { input -> amountText = input.filter { it.isDigit() } },
                 label = { Text(s.amountLabel) },
+                shape = fieldShape,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -708,6 +1225,7 @@ fun TransactionEditorSheet(
                     value = fineAmountText,
                     onValueChange = { input -> fineAmountText = input.filter { it.isDigit() } },
                     label = { Text(s.fineIncludedLabel) },
+                    shape = fieldShape,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -740,14 +1258,33 @@ fun TransactionEditorSheet(
                     onClick = {
                         val parsedAmount = amountText.toLongOrNull() ?: 0L
                         val parsedFine = if (type == "income") (fineAmountText.toLongOrNull() ?: 0L) else 0L
+                        val cleanMethod = if (isMonthlySavingsCollection) paymentMethod else ""
+                        val cleanReceiver = if (cleanMethod == "hand_cash") receivedBy.trim() else ""
+                        val cleanProof = if (cleanMethod in setOf("bank", "bkash", "nagad")) proofBase64 else ""
                         when {
-                            category.isBlank() -> validationError = if (lang == AppLanguage.EN) "Enter a category." else "খাতের নাম লিখুন।"
-                            title.isBlank() -> validationError = if (lang == AppLanguage.EN) "Enter a description." else "বিবরণ লিখুন।"
-                            parsedAmount <= 0L -> validationError = if (lang == AppLanguage.EN) "Enter a valid amount." else "সঠিক টাকার পরিমাণ দিন।"
-                            parsedFine > parsedAmount -> validationError = if (lang == AppLanguage.EN) "Fine cannot exceed total amount." else "জরিমানা মোট টাকার চেয়ে বেশি হতে পারে না।"
+                            category.isBlank() -> validationError = if (isEn) "Enter a category." else "খাতের নাম লিখুন।"
+                            title.isBlank() -> validationError = if (isEn) "Enter a description." else "বিবরণ লিখুন।"
+                            parsedAmount <= 0L -> validationError = if (isEn) "Enter a valid amount." else "সঠিক টাকার পরিমাণ দিন।"
+                            parsedFine > parsedAmount -> validationError = if (isEn) "Fine cannot exceed total amount." else "জরিমানা মোট টাকার চেয়ে বেশি হতে পারে না।"
+                            cleanMethod == "hand_cash" && cleanReceiver.isBlank() -> validationError = if (isEn) {
+                                "Please enter who received the cash."
+                            } else {
+                                "কার কাছে টাকা দেওয়া হয়েছে তার নাম লিখুন।"
+                            }
                             else -> {
                                 validationError = null
-                                onSave(type, category, title, parsedAmount, parsedFine, dateMillis, selectedMember)
+                                onSave(
+                                    type,
+                                    category,
+                                    title,
+                                    parsedAmount,
+                                    parsedFine,
+                                    dateMillis,
+                                    selectedMember,
+                                    cleanMethod,
+                                    cleanReceiver,
+                                    cleanProof
+                                )
                             }
                         }
                     },
@@ -765,7 +1302,7 @@ fun TransactionEditorSheet(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        Text(if (existingTx == null) s.save else s.update)
+                        Text(if (existingTx == null) s.save else s.update, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -794,14 +1331,47 @@ fun TransactionEditorSheet(
 
     if (showDeleteConfirm && existingTx != null) {
         ConfirmDeleteDialog(
-            title = if (lang == AppLanguage.EN) "Delete entry?" else "হিসাব মুছে ফেলবেন?",
-            message = if (lang == AppLanguage.EN) "'${existingTx.title}' will be permanently removed."
+            title = if (isEn) "Delete entry?" else "হিসাব মুছে ফেলবেন?",
+            message = if (isEn) "'${existingTx.title}' will be permanently removed."
             else "‘${existingTx.title}’ হিসাবটি স্থায়ীভাবে মুছে যাবে।",
             onConfirm = {
                 showDeleteConfirm = false
                 onDelete(existingTx)
             },
             onDismiss = { showDeleteConfirm = false }
+        )
+    }
+
+    pendingProofPreviewBase64?.let { previewB64 ->
+        PreSubmitImagePreviewDialog(
+            imageBase64 = previewB64,
+            title = if (isEn) "Verify Payment Proof" else "পেমেন্ট ডকুমেন্ট যাচাই করুন",
+            isEn = isEn,
+            confirmLabel = if (isEn) "Attach Proof" else "যুক্ত করুন",
+            onChangeImage = {
+                pendingProofPreviewBase64 = null
+                proofPicker.launch(
+                    androidx.activity.result.PickVisualMediaRequest(
+                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                    )
+                )
+            },
+            onConfirm = {
+                proofBase64 = previewB64
+                proofError = null
+                pendingProofPreviewBase64 = null
+            },
+            onDismiss = { pendingProofPreviewBase64 = null }
+        )
+    }
+
+    inspectProofBase64?.let { previewB64 ->
+        PreSubmitImagePreviewDialog(
+            imageBase64 = previewB64,
+            title = if (isEn) "Attached Document" else "সংযুক্ত ডকুমেন্ট",
+            isEn = isEn,
+            confirmLabel = null,
+            onDismiss = { inspectProofBase64 = null }
         )
     }
 }

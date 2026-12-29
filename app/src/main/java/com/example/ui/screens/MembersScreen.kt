@@ -85,6 +85,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.IncomeExpenseCategories
 import com.example.data.LedgerTransaction
@@ -95,6 +96,10 @@ import com.example.data.decodeBase64ToBitmap
 import com.example.data.encodeImageUriToBase64
 import com.example.data.formatDigits
 import com.example.data.formatMoney
+import com.example.data.isStrictMemberMatch
+import com.example.ui.components.PreSubmitImagePreviewDialog
+import com.example.ui.components.ProfileImageCropDialog
+import com.example.ui.components.decodeSampledBitmapFromUri
 import com.example.security.ContactNormalizer
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateView
@@ -154,6 +159,76 @@ fun MembersScreen(
     }
 }
 
+@Composable
+private fun MembersSummaryCard(
+    totalMembers: Int,
+    totalShares: Long,
+    lang: AppLanguage
+) {
+    val isEn = lang == AppLanguage.EN
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("members_summary_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = if (isEn) "Total Members" else "মোট সদস্য সংখ্যা",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = formatDigits(totalMembers.toString(), lang),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(34.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = if (isEn) "Total Shares" else "মোট শেয়ার সংখ্যা",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = formatDigits(totalShares.toString(), lang),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PublicMembersDirectoryView(
@@ -166,6 +241,7 @@ private fun PublicMembersDirectoryView(
     var selectedProfile by remember { mutableStateOf<PublicMemberProfile?>(null) }
 
     val rankLookup = remember(rankings) { rankings.associateBy { it.memberId } }
+    val totalShares = remember(publicMembers) { publicMembers.sumOf { it.shareCount } }
     val filtered = remember(publicMembers, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) publicMembers
@@ -183,10 +259,10 @@ private fun PublicMembersDirectoryView(
                 .widthIn(max = 760.dp)
                 .fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = s.memberListTitle,
                         style = MaterialTheme.typography.headlineMedium,
@@ -194,14 +270,21 @@ private fun PublicMembersDirectoryView(
                     )
                     Text(
                         text = if (lang == AppLanguage.EN) {
-                            "${publicMembers.size} member(s) • Sensitive IDs & emails are strictly private."
+                            "Sensitive IDs & emails are strictly private."
                         } else {
-                            "মোট ${formatDigits(publicMembers.size.toString(), lang)} জন সদস্য • NID ও গোপন তথ্য সম্পূর্ণ সুরক্ষিত।"
+                            "NID ও গোপন তথ্য সম্পূর্ণ সুরক্ষিত।"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+            item {
+                MembersSummaryCard(
+                    totalMembers = publicMembers.size,
+                    totalShares = totalShares,
+                    lang = lang
+                )
             }
             item {
                 OutlinedTextField(
@@ -223,7 +306,11 @@ private fun PublicMembersDirectoryView(
                     )
                 }
             } else {
-                items(filtered, key = { it.memberId.ifBlank { it.id } }) { profile ->
+                items(
+                    items = filtered,
+                    key = { it.memberId.ifBlank { it.id } },
+                    contentType = { "public_member_card" }
+                ) { profile ->
                     val rank = rankLookup[profile.memberId.ifBlank { profile.id }]
                     Surface(
                         onClick = { selectedProfile = profile },
@@ -377,24 +464,30 @@ private fun AdminMembersView(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = s.membersTitle,
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        val countStr = formatDigits(members.size.toString(), lang)
-                        val sharesStr = formatDigits(totalShares.toString(), lang)
                         Text(
                             text = if (lang == AppLanguage.EN) {
-                                "$countStr members • $sharesStr shares • ${formatMoney(totalMemberDeposits, lang)}"
+                                "Total saved: ${formatMoney(totalMemberDeposits, lang)}"
                             } else {
-                                "মোট $countStr জন সদস্য • $sharesStr টি শেয়ার • ${formatMoney(totalMemberDeposits, lang)}"
+                                "সদস্যদের মোট জমা: ${formatMoney(totalMemberDeposits, lang)}"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+
+                item {
+                    MembersSummaryCard(
+                        totalMembers = members.size,
+                        totalShares = totalShares,
+                        lang = lang
+                    )
                 }
 
                 item {
@@ -426,7 +519,11 @@ private fun AdminMembersView(
                         )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { member ->
+                    items(
+                        items = filtered,
+                        key = { it.id },
+                        contentType = { "member_card" }
+                    ) { member ->
                         MemberCard(
                             member = member,
                             paymentSummary = memberPaymentSummaries[member.id],
@@ -463,9 +560,8 @@ private fun MemberOwnAccountView(
 
     val myTransactions = remember(transactions, ownMember) {
         if (ownMember == null) emptyList()
-        else transactions.filter {
-            it.memberId == ownMember.id ||
-                it.memberEmail.equals(ownMember.email, ignoreCase = true)
+        else transactions.filter { tx ->
+            !tx.archived && isStrictMemberMatch(ownMember, tx.memberId, tx.memberEmail)
         }
     }
 
@@ -774,8 +870,8 @@ fun MemberDetailSheet(
     var previewDoc by remember { mutableStateOf(false) }
 
     val memberTxs = remember(transactions, member) {
-        transactions.filter {
-            it.memberId == member.id || it.memberEmail.equals(member.email, ignoreCase = true)
+        transactions.filter { tx ->
+            !tx.archived && isStrictMemberMatch(member, tx.memberId, tx.memberEmail)
         }
     }
 
@@ -1020,6 +1116,9 @@ fun MemberEditorSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
     var isProcessingDoc by remember { mutableStateOf(false) }
+    var pendingCropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var pendingDocPreviewBase64 by remember { mutableStateOf<String?>(null) }
+    var showExistingDocPreview by remember { mutableStateOf(false) }
 
     val profilePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -1028,10 +1127,10 @@ fun MemberEditorSheet(
             scope.launch {
                 isProcessingPhoto = true
                 val res = withContext(Dispatchers.IO) {
-                    encodeImageUriToBase64(context, uri, maxDim = 200, maxBytes = 95_000, maxBase64Len = 135_000)
+                    decodeSampledBitmapFromUri(context, uri, maxDim = 1280)
                 }
                 isProcessingPhoto = false
-                res.onSuccess { photoBase64 = it; validationError = null }
+                res.onSuccess { bmp -> pendingCropBitmap = bmp; validationError = null }
                     .onFailure { validationError = it.localizedMessage }
             }
         }
@@ -1047,8 +1146,10 @@ fun MemberEditorSheet(
                     encodeImageUriToBase64(context, uri, maxDim = 720, maxBytes = 190_000, maxBase64Len = 270_000)
                 }
                 isProcessingDoc = false
-                res.onSuccess { idDocBase64 = it; validationError = null }
-                    .onFailure { validationError = it.localizedMessage }
+                res.onSuccess { encoded ->
+                    pendingDocPreviewBase64 = encoded
+                    validationError = null
+                }.onFailure { validationError = it.localizedMessage }
             }
         }
     }
@@ -1323,16 +1424,35 @@ fun MemberEditorSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (idDocBitmap != null) {
-                        Image(
-                            bitmap = idDocBitmap.asImageBitmap(),
-                            contentDescription = s.idDocumentTitle,
-                            contentScale = ContentScale.Crop,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(130.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                        )
+                                .clickable { showExistingDocPreview = true }
+                        ) {
+                            Image(
+                                bitmap = idDocBitmap.asImageBitmap(),
+                                contentDescription = s.idDocumentTitle,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = if (lang == AppLanguage.EN) "Tap to preview" else "দেখতে ট্যাপ করুন",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1469,5 +1589,58 @@ fun MemberEditorSheet(
                 }
             }
         }
+    }
+
+    pendingCropBitmap?.let { cropSource ->
+        ProfileImageCropDialog(
+            sourceBitmap = cropSource,
+            isEn = lang == AppLanguage.EN,
+            outputSizePx = 220,
+            maxBytes = 95_000,
+            maxBase64Len = 135_000,
+            onDismiss = { pendingCropBitmap = null },
+            onCropped = { encoded ->
+                photoBase64 = encoded
+                pendingCropBitmap = null
+                validationError = null
+            }
+        )
+    }
+
+    pendingDocPreviewBase64?.let { previewB64 ->
+        PreSubmitImagePreviewDialog(
+            imageBase64 = previewB64,
+            title = if (lang == AppLanguage.EN) "Document Preview" else "ডকুমেন্ট প্রিভিউ",
+            isEn = lang == AppLanguage.EN,
+            confirmLabel = if (lang == AppLanguage.EN) "Use Document" else "যুক্ত করুন",
+            onChangeImage = {
+                pendingDocPreviewBase64 = null
+                idDocPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onConfirm = {
+                idDocBase64 = previewB64
+                pendingDocPreviewBase64 = null
+            },
+            onDismiss = { pendingDocPreviewBase64 = null }
+        )
+    }
+
+    if (showExistingDocPreview && idDocBase64.isNotBlank()) {
+        PreSubmitImagePreviewDialog(
+            imageBase64 = idDocBase64,
+            title = if (lang == AppLanguage.EN) "ID Document Preview" else "ডকুমেন্ট প্রিভিউ",
+            isEn = lang == AppLanguage.EN,
+            confirmLabel = null,
+            onChangeImage = {
+                showExistingDocPreview = false
+                idDocPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onConfirm = null,
+            onDismiss = { showExistingDocPreview = false }
+        )
     }
 }

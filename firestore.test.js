@@ -276,6 +276,37 @@ test("Approved member can read ONLY own profile & read-only society data; unappr
   await assertSucceeds(memDb.collection("transactions").get());
   await assertFails(memDb.collection("transactions").doc("tx_1").delete());
 
+  // Late Payment Fine goes directly to society fund (admin-only, member blocked)
+  await assertSucceeds(
+    adminContext().firestore().collection("transactions").doc("tx_fine_1").set({
+      type: "income",
+      category: "জরিমানা আদায়",
+      title: "Late Payment Fine – 100 BDT",
+      amount: 100,
+      dateMillis: Date.now() - 500,
+      paymentKind: "late_fine",
+      isReturnable: false,
+      returnedAmount: 0,
+      archived: false,
+      createdBy: ADMIN_UID,
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    memDb.collection("transactions").doc("tx_fine_bad").set({
+      type: "income",
+      category: "জরিমানা আদায়",
+      title: "Late Payment Fine – 100 BDT",
+      amount: 100,
+      dateMillis: Date.now() - 500,
+      paymentKind: "late_fine",
+      createdBy: MEMBER_UID,
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
   // Member cannot enumerate phone registry
   await assertFails(memDb.collection("member_phones").get());
 });
@@ -496,6 +527,19 @@ test("Contacts & Payment Methods: admin CRUD allowed, approved member read-only,
       createdBy: ADMIN_UID,
       createdAt: now,
       updatedAt: now,
+    })
+  );
+  // Contact photoBase64 valid update succeeds, oversized fails
+  await assertSucceeds(
+    adminDb.collection("contacts").doc("c_1").update({
+      photoBase64: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    adminDb.collection("contacts").doc("c_1").update({
+      photoBase64: "a".repeat(140001),
+      updatedAt: new Date(Date.now() - 500),
     })
   );
   await assertSucceeds(
@@ -940,3 +984,166 @@ test("Approved member can update ONLY own photoBase64 and updatedAt on members a
     })
   );
 });
+
+test("Payment submission screenshotBase64: valid image allowed, oversized rejected, member cannot tamper after submit", async () => {
+  const now = new Date(Date.now() - 2000);
+  const adminDb = adminContext().firestore();
+  const memDb = memberContext().firestore();
+
+  await assertSucceeds(seedApprovedUser(adminDb, MEMBER_UID, "m_rahim", MEMBER_EMAIL, now));
+
+  const validImg = "a".repeat(2000);
+  await assertSucceeds(
+    memDb.collection("payment_submissions").doc("sub_img_ok").set({
+      memberId: "m_rahim",
+      memberCode: "SM-001",
+      memberName: "রহিম উদ্দিন",
+      submittedByUid: MEMBER_UID,
+      methodLabel: "bKash Personal (01711223344)",
+      paymentKind: "monthly",
+      amount: 2000,
+      fineAmount: 0,
+      transactionId: "TXNIMG01",
+      screenshotBase64: validImg,
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Oversized screenshot (> 300,000 chars) must be rejected
+  await assertFails(
+    memDb.collection("payment_submissions").doc("sub_img_big").set({
+      memberId: "m_rahim",
+      memberName: "রহিম উদ্দিন",
+      submittedByUid: MEMBER_UID,
+      methodLabel: "bKash Personal",
+      amount: 2000,
+      transactionId: "TXNBIG01",
+      screenshotBase64: "x".repeat(300001),
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin can read attached screenshot
+  await assertSucceeds(adminDb.collection("payment_submissions").doc("sub_img_ok").get());
+
+  // Member cannot alter screenshotBase64 after submission
+  await assertFails(
+    memDb.collection("payment_submissions").doc("sub_img_ok").update({
+      screenshotBase64: "b".repeat(500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Transaction paymentMethod, receivedBy, and proofBase64 validation", async () => {
+  const now = new Date(Date.now() - 1000);
+  const adminDb = adminContext().firestore();
+
+  // Valid hand_cash transaction with receivedBy
+  await assertSucceeds(
+    adminDb.collection("transactions").doc("tx_cash_ok").set({
+      type: "income",
+      category: "মাসিক শেয়ার সঞ্চয়",
+      title: "মাসিক সঞ্চয় - রহিম",
+      amount: 2000,
+      dateMillis: Date.now() - 500,
+      paymentMethod: "hand_cash",
+      receivedBy: "মোঃ করিম (কোষাধ্যক্ষ)",
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid bkash transaction with proofBase64
+  await assertSucceeds(
+    adminDb.collection("transactions").doc("tx_bkash_ok").set({
+      type: "income",
+      category: "মাসিক শেয়ার সঞ্চয়",
+      title: "মাসিক সঞ্চয় - করিম",
+      amount: 2000,
+      dateMillis: Date.now() - 500,
+      paymentMethod: "bkash",
+      proofBase64: "a".repeat(1200),
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Invalid paymentMethod must fail
+  await assertFails(
+    adminDb.collection("transactions").doc("tx_bad_method").set({
+      type: "income",
+      category: "মাসিক শেয়ার সঞ্চয়",
+      title: "Invalid Method",
+      amount: 2000,
+      dateMillis: Date.now() - 500,
+      paymentMethod: "crypto",
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Oversized proofBase64 must fail (> 280000 chars)
+  await assertFails(
+    adminDb.collection("transactions").doc("tx_big_proof").set({
+      type: "income",
+      category: "মাসিক শেয়ার সঞ্চয়",
+      title: "Big Proof",
+      amount: 2000,
+      dateMillis: Date.now() - 500,
+      paymentMethod: "bank",
+      proofBase64: "z".repeat(280001),
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Society monthly snapshot in /settings/society: admin writes, approved member reads only", async () => {
+  const now = new Date(Date.now() - 1000);
+  const adminDb = adminContext().firestore();
+  const memDb = memberContext().firestore();
+
+  await assertSucceeds(seedApprovedUser(adminDb, MEMBER_UID, "m_rahim", MEMBER_EMAIL, now));
+
+  await assertSucceeds(
+    adminDb.collection("settings").doc("society").set({
+      societyName: "SICS",
+      monthlySnapshotKey: "2026-12",
+      monthlySnapshotDay: 27,
+      monthlySnapshotCollected: 12000,
+      monthlySnapshotDue: 4200,
+      monthlySnapshotExpense: 1500,
+      monthlySnapshotTxCount: 8,
+      updatedBy: ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(memDb.collection("settings").doc("society").get());
+
+  await assertFails(
+    memDb.collection("settings").doc("society").update({
+      monthlySnapshotDue: 0,
+      updatedBy: MEMBER_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertFails(
+    adminDb.collection("settings").doc("society").update({
+      monthlySnapshotDay: 40,
+      updatedBy: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+

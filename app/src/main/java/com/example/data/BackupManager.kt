@@ -155,6 +155,7 @@ object SomitiBackupSerializer {
                         put("designation", c.designation)
                         put("phone", c.phone)
                         put("whatsappPhone", c.whatsappPhone)
+                        put("photoBase64", c.photoBase64)
                         put("orderIndex", c.orderIndex)
                     })
                 }
@@ -280,6 +281,7 @@ object SomitiBackupSerializer {
                     designation = o.optString("designation", ""),
                     phone = o.optString("phone", ""),
                     whatsappPhone = o.optString("whatsappPhone", ""),
+                    photoBase64 = o.optString("photoBase64", ""),
                     orderIndex = o.optLong("orderIndex", i.toLong()).coerceAtLeast(0L)
                 )
             }

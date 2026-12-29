@@ -4,13 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,71 +17,68 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Chat
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.DEVELOPER_WHATSAPP_NUMBER
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
-import com.example.ui.theme.HeroChampagne
-import com.example.ui.theme.HeroMintMuted
-import com.example.ui.theme.HeroObsidianEnd
-import com.example.ui.theme.HeroObsidianMid
-import com.example.ui.theme.HeroObsidianStart
-import com.example.ui.theme.LocalIsDarkTheme
-import com.example.ui.theme.WhatsAppGreenDark
-import com.example.ui.theme.WhatsAppGreenLight
-import com.example.ui.theme.WhatsAppOnGreenDark
+import com.example.ui.theme.PlayfairDisplayFontFamily
+
+private val LuxuryObsidian = Color(0xFF0E0D0B)
+private val LuxuryCharcoal = Color(0xFF191611)
+private val LuxuryUmber = Color(0xFF211B10)
+private val AntiqueGold = Color(0xFFD4AF5A)
+private val ChampagneGold = Color(0xFFEFD79B)
+private val DeepGold = Color(0xFF9C7B32)
+private val IvoryText = Color(0xFFF7F2E6)
 
 /**
- * Premium Developer Profile Card displayed in Settings (#26).
+ * Compact Luxury Golden Developer Card displayed at the bottom of Settings.
+ * Pairs a deep obsidian-espresso surface with refined antique gold accents and
+ * Playfair Display serif typography — clean, executive, zero clutter.
  */
 @Composable
 fun DeveloperCard(modifier: Modifier = Modifier) {
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    val isDark = LocalIsDarkTheme.current
-
-    val shimmer = rememberInfiniteTransition(label = "dev_glow")
-    val glowAlpha by shimmer.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.65f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glow_alpha"
-    )
-
-    val waBg = if (isDark) WhatsAppGreenDark else WhatsAppGreenLight
-    val waFg = if (isDark) WhatsAppOnGreenDark else Color.White
+    val isEn = s.language == AppLanguage.EN
 
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(18.dp),
         color = Color.Transparent,
-        border = BorderStroke(1.dp, HeroChampagne.copy(alpha = glowAlpha)),
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.linearGradient(
+                listOf(
+                    ChampagneGold.copy(alpha = 0.72f),
+                    DeepGold.copy(alpha = 0.35f),
+                    AntiqueGold.copy(alpha = 0.65f)
+                )
+            )
+        ),
+        shadowElevation = 6.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("developer_card")
@@ -95,122 +87,115 @@ fun DeveloperCard(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .background(
                     Brush.linearGradient(
-                        listOf(HeroObsidianStart, HeroObsidianMid, HeroObsidianEnd)
+                        colors = listOf(LuxuryObsidian, LuxuryCharcoal, LuxuryUmber)
                     )
                 )
-                .padding(18.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(listOf(HeroChampagne, HeroMintMuted))
-                            ),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AntiqueGold.copy(alpha = 0.14f),
+                        border = BorderStroke(0.8.dp, AntiqueGold.copy(alpha = 0.55f)),
+                        modifier = Modifier.size(34.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Code,
-                            contentDescription = null,
-                            tint = Color(0xFF072226),
-                            modifier = Modifier.size(26.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Code,
+                                contentDescription = null,
+                                tint = ChampagneGold,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            text = "APP DEVELOPED BY",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = HeroChampagne.copy(alpha = 0.9f),
-                            letterSpacing = 1.4.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "DEVELOPER & ARCHITECT",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                letterSpacing = 1.6.sp
+                            ),
+                            color = AntiqueGold,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Text(
                                 text = "MD ASHIK MOLLA",
-                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = PlayfairDisplayFontFamily,
+                                fontSize = 18.sp,
+                                lineHeight = 22.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = IvoryText,
+                                letterSpacing = 0.6.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Icon(
-                                imageVector = Icons.Default.Verified,
+                                imageVector = Icons.Rounded.Verified,
                                 contentDescription = null,
-                                tint = HeroMintMuted,
-                                modifier = Modifier.size(16.dp)
+                                tint = ChampagneGold,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
-                        Text(
-                            text = "Designed with dedication, built with innovation.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.78f)
-                        )
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color.White.copy(alpha = 0.08f)
-                ) {
-                    Text(
-                        text = if (s.language == AppLanguage.EN) {
-                            "Planned, designed, and developed by MD. ASHIK MOLLA with the vision of making cooperative society operations modern, transparent, and technology-driven."
-                        } else {
-                            "এই অ্যাপের পরিকল্পনা, ডিজাইন ও উন্নয়নে অবদান রেখেছেন MD. ASHIK MOLLA। তাঁর উদ্যোগ ও চিন্তাধারার মাধ্যমে সমিতির কার্যক্রমকে আরও আধুনিক, স্বচ্ছ ও প্রযুক্তিনির্ভর করার প্রচেষ্টা নেওয়া হয়েছে।"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.9f),
-                        lineHeight = 20.sp,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
+                HorizontalDivider(
+                    thickness = 0.7.dp,
+                    color = AntiqueGold.copy(alpha = 0.22f)
+                )
 
-                // Bug report note
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.BugReport,
-                        contentDescription = null,
-                        tint = HeroChampagne,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "এ্যাপে যদি কোন বাগ বা ভুল পেয়ে থাকেন তাহলে অনুগ্রহ করে ক্রিয়েটর কে জানান।",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = HeroChampagne.copy(alpha = 0.95f)
-                    )
-                }
+                Text(
+                    text = if (isEn) {
+                        "Crafted for modern, transparent society management. Report bugs or share suggestions anytime."
+                    } else {
+                        "আধুনিক ও স্বচ্ছ সমিতি ব্যবস্থাপনার জন্য নির্মিত। যেকোনো সমস্যা বা পরামর্শে সরাসরি যোগাযোগ করুন।"
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    ),
+                    color = IvoryText.copy(alpha = 0.78f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
 
-                // WhatsApp button (01650006474)
                 Button(
                     onClick = { openDeveloperWhatsApp(context, DEVELOPER_WHATSAPP_NUMBER) },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = waBg,
-                        contentColor = waFg
+                        containerColor = AntiqueGold,
+                        contentColor = Color(0xFF1A1407)
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .pressBounce(0.97f)
                         .testTag("developer_whatsapp_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Chat,
+                    Image(
+                        painter = painterResource(R.drawable.ic_whatsapp),
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = "WhatsApp • $DEVELOPER_WHATSAPP_NUMBER",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.5.sp,
+                            letterSpacing = 0.3.sp
+                        ),
                         fontWeight = FontWeight.Bold
                     )
                 }

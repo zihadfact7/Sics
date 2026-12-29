@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import android.util.LruCache
 import androidx.annotation.Keep
 import com.example.ui.i18n.AppLanguage
 import com.google.firebase.Timestamp
@@ -23,7 +24,44 @@ import kotlin.math.max
 const val SHARE_UNIT_PRICE = 2000L
 const val LATE_FINE_FLAT_AMOUNT = 100L
 const val ADVANCE_BONUS_POINTS_PER_SHARE = 10
+const val MONTHLY_RANK_MAX_POINTS = 100
+const val MONTHLY_RANK_STEP_POINTS = 5
+const val MONTHLY_RANK_MIN_POINTS = 10
 const val DEVELOPER_WHATSAPP_NUMBER = "01650006474"
+
+/**
+ * Ranking fresh-start cutoff: 1 January 2027 00:00:00 Asia/Dhaka (GMT+6).
+ * Existing Firestore rank_board records are preserved untouched — only entries
+ * submitted on or after this timestamp count toward the new leaderboard cycle.
+ */
+val RANKING_FRESH_START_MILLIS: Long by lazy {
+    Calendar.getInstance(TimeZone.getTimeZone("Asia/Dhaka")).apply {
+        set(2027, Calendar.JANUARY, 1, 0, 0, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+/**
+ * Strict per-member record matching so a blank email never leaks
+ * unrelated/general transactions or other phone-only members' entries.
+ */
+fun isStrictMemberMatch(
+    member: Member,
+    txMemberId: String,
+    txMemberEmail: String
+): Boolean {
+    val cleanId = member.id.trim()
+    val cleanTxId = txMemberId.trim()
+    if (cleanId.isNotEmpty() && cleanTxId == cleanId) return true
+    val cleanMemberEmail = member.email.trim().lowercase()
+    return cleanTxId.isEmpty() &&
+        cleanMemberEmail.isNotEmpty() &&
+        txMemberEmail.trim().lowercase() == cleanMemberEmail
+}
+
+fun pointsForMonthlyPosition(position: Int): Int =
+    (MONTHLY_RANK_MAX_POINTS - (position.coerceAtLeast(1) - 1) * MONTHLY_RANK_STEP_POINTS)
+        .coerceAtLeast(MONTHLY_RANK_MIN_POINTS)
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -140,7 +178,10 @@ data class LedgerTransaction(
     val memberId: String = "",
     val memberName: String = "",
     val memberEmail: String = "",
-    val paymentKind: String = "monthly", // "monthly", "advance", "loan", "loan_return", "general", "investment"
+    val paymentKind: String = "monthly", // "monthly", "advance", "loan", "loan_return", "general", "investment", "late_fine"
+    val paymentMethod: String = "", // "", "hand_cash", "bank", "bkash", "nagad"
+    val receivedBy: String = "", // Receiver name for Hand Cash
+    val proofBase64: String = "", // Payment screenshot/document for Bank, bKash, Nagad
     val investmentId: String = "",
     val isReturnable: Boolean = false,
     val returnedAmount: Long = 0L,
@@ -151,6 +192,12 @@ data class LedgerTransaction(
 ) {
     val incomeType: Boolean get() = type == "income"
     val loanType: Boolean get() = paymentKind == "loan" || paymentKind == "loan_return"
+    val lateFineType: Boolean
+        get() = paymentKind == "late_fine" ||
+            category == "জরিমানা আদায়" ||
+            title.startsWith("Late Payment Fine", ignoreCase = true)
+    val savingsOnlyAmount: Long
+        get() = if (lateFineType || loanType) 0L else (amount - fineAmount).coerceAtLeast(0L)
 }
 
 @Keep
@@ -217,6 +264,17 @@ data class RankBoardEntry(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+data class MonthlyRankDetail(
+    val month: Int, // 1..12
+    val monthKey: String, // "YYYY-MM"
+    val monthlyRank: Int, // 1-based position within that month
+    val totalPaidInMonth: Int,
+    val pointsEarned: Int,
+    val submittedAtMillis: Long,
+    val transactionId: String,
+    val paymentKind: String
+)
+
 data class MemberRankStanding(
     val rank: Int,
     val memberId: String,
@@ -229,7 +287,10 @@ data class MemberRankStanding(
     val advanceSavingsTotal: Long,
     val baseScore: Int,
     val advanceBonusScore: Int,
-    val totalScore: Int
+    val totalScore: Int,
+    val year: Int = Calendar.getInstance(TimeZone.getTimeZone("Asia/Dhaka")).get(Calendar.YEAR),
+    val monthsCounted: Int = 0,
+    val monthlyBreakdown: List<MonthlyRankDetail> = emptyList()
 )
 
 @Keep
@@ -278,6 +339,12 @@ data class SocietySettings(
     val logoBase64: String = "",
     val openingDeposit: Long = 0L,
     val openingExpense: Long = 0L,
+    val monthlySnapshotKey: String = "",
+    val monthlySnapshotDay: Long = 0L,
+    val monthlySnapshotCollected: Long = 0L,
+    val monthlySnapshotDue: Long = 0L,
+    val monthlySnapshotExpense: Long = 0L,
+    val monthlySnapshotTxCount: Long = 0L,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -383,6 +450,7 @@ data class SocietyContact(
     val designation: String = "",
     val phone: String = "",
     val whatsappPhone: String = "",
+    val photoBase64: String = "",
     val orderIndex: Long = 0L,
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -424,6 +492,7 @@ data class PaymentSubmission(
     val transactionId: String = "",
     val senderNumber: String = "",
     val note: String = "",
+    val screenshotBase64: String = "",
     val submittedAtMillis: Long = System.currentTimeMillis(),
     val status: String = "pending", // "pending", "approved", "rejected"
     val rejectReason: String = "",
@@ -519,16 +588,16 @@ fun calculateMemberPaymentSummary(
         .filter { tx ->
             !tx.archived &&
                 tx.incomeType &&
-                tx.paymentKind != "loan" &&
-                (tx.memberId == member.id ||
-                    (member.email.isNotBlank() && tx.memberEmail.equals(member.email, ignoreCase = true))) &&
+                !tx.loanType &&
+                !tx.lateFineType &&
+                isStrictMemberMatch(member, tx.memberId, tx.memberEmail) &&
                 run {
                     txCal.timeInMillis = tx.dateMillis
                     txCal.get(Calendar.YEAR) == currentYear &&
                         txCal.get(Calendar.MONTH) == currentMonth
                 }
         }
-        .sumOf { it.amount }
+        .sumOf { it.savingsOnlyAmount }
 
     val remainingBase = (baseMonthlyDue - paidThisMonth).coerceAtLeast(0L)
     if (remainingBase == 0L) {
@@ -583,91 +652,200 @@ fun calculateMemberPaymentSummary(
 }
 
 /**
- * Automatic, tamper-proof Member Ranking Engine starting from January 1 of the target year.
- * - Monthly savings submissions determine chronological order by earliest Verification Request timestamp (tie-break: transactionId).
- * - Advance savings add bonus score (+10 per ৳ 2,000 advance).
- * - LOANS TO SOCIETY are strictly EXCLUDED from ranking!
+ * Automatic, tamper-proof Member Ranking helpers.
+ */
+fun currentBangladeshYear(): Int =
+    Calendar.getInstance(TimeZone.getTimeZone("Asia/Dhaka")).get(Calendar.YEAR)
+
+private fun resolveRankEntryYearMonth(entry: RankBoardEntry): Pair<Int, Int>? {
+    if (entry.submittedAtMillis > 0L) {
+        val bdCal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Dhaka")).apply {
+            timeInMillis = entry.submittedAtMillis
+        }
+        return bdCal.get(Calendar.YEAR) to (bdCal.get(Calendar.MONTH) + 1)
+    }
+    if (entry.monthKey.length >= 7) {
+        val parts = entry.monthKey.split("-")
+        val y = parts.getOrNull(0)?.toIntOrNull()
+        val m = parts.getOrNull(1)?.toIntOrNull()
+        if (y != null && m != null && m in 1..12) return y to m
+    }
+    return null
+}
+
+fun extractAvailableRankingYears(
+    entries: List<RankBoardEntry>,
+    currentYear: Int = currentBangladeshYear()
+): List<Int> {
+    val years = mutableSetOf(currentYear)
+    entries.forEach { e ->
+        if (e.paymentKind != "loan" &&
+            e.memberId.isNotBlank() &&
+            e.status == "approved" &&
+            e.submittedAtMillis >= RANKING_FRESH_START_MILLIS
+        ) {
+            resolveRankEntryYearMonth(e)?.first?.let { y ->
+                if (y in 2020..2100) years.add(y)
+            }
+        }
+    }
+    return years.sortedDescending()
+}
+
+fun countPendingRankingEntriesForYear(
+    entries: List<RankBoardEntry>,
+    year: Int
+): Int = entries.count { e ->
+    e.status == "pending" &&
+        e.paymentKind != "loan" &&
+        e.memberId.isNotBlank() &&
+        e.submittedAtMillis >= RANKING_FRESH_START_MILLIS &&
+        resolveRankEntryYearMonth(e)?.first == year
+}
+
+fun localizedMonthName(month: Int, language: AppLanguage): String {
+    val bn = listOf(
+        "জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন",
+        "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"
+    )
+    val en = listOf(
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    )
+    val idx = (month - 1).coerceIn(0, 11)
+    return if (language == AppLanguage.EN) en[idx] else bn[idx]
+}
+
+/**
+ * Annual Combined Ranking (1-year cycle, Jan–Dec, GMT+6 Asia/Dhaka):
+ * - ONLY Admin Confirmed (status == "approved") non-loan payments count.
+ * - Uses ACTUAL payment submission time (submittedAtMillis), never approval time.
+ * - Each month (1..12) ranks members independently by earliest submission time:
+ *   1st = 100 pts, 2nd = 95 pts, 3rd = 90 pts, ... down to min 10 pts.
+ * - All 12 months accumulate into totalScore (never reset mid-year).
+ * - New year starts a fresh cycle while past years remain preserved as history.
  */
 fun calculateMemberRankings(
     entries: List<RankBoardEntry>,
     publicMembers: List<PublicMemberProfile>,
-    year: Int = Calendar.getInstance(TimeZone.getTimeZone("Asia/Dhaka")).get(Calendar.YEAR)
+    year: Int = currentBangladeshYear()
 ): List<MemberRankStanding> {
-    val bdTz = TimeZone.getTimeZone("Asia/Dhaka")
-    val jan1Millis = Calendar.getInstance(bdTz).apply {
-        set(year, Calendar.JANUARY, 1, 0, 0, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
+    data class NormalizedEntry(val entry: RankBoardEntry, val month: Int)
 
-    val eligible = entries.filter { e ->
-        e.status != "rejected" &&
-            e.paymentKind != "loan" &&
-            e.submittedAtMillis >= jan1Millis &&
-            e.memberId.isNotBlank()
+    val confirmedForYear = entries.mapNotNull { e ->
+        if (e.status != "approved" ||
+            e.paymentKind == "loan" ||
+            e.memberId.isBlank() ||
+            e.submittedAtMillis < RANKING_FRESH_START_MILLIS
+        ) {
+            return@mapNotNull null
+        }
+        val ym = resolveRankEntryYearMonth(e) ?: return@mapNotNull null
+        if (ym.first != year) return@mapNotNull null
+        NormalizedEntry(entry = e, month = ym.second)
     }
-    if (eligible.isEmpty()) return emptyList()
+    if (confirmedForYear.isEmpty()) return emptyList()
 
     val memberLookup = publicMembers.associateBy { it.memberId.ifBlank { it.id } }
 
-    data class Acc(
-        val memberId: String,
-        val memberCode: String,
-        val memberName: String,
-        val photoBase64: String,
-        val earliestMillis: Long,
-        val earliestTxId: String,
-        val monthlyCount: Int,
-        val advanceTotal: Long
-    )
+    // Accumulate monthly breakdown per member across all 12 months
+    val breakdownByMember = mutableMapOf<String, MutableList<MonthlyRankDetail>>()
+    val latestEntryByMember = mutableMapOf<String, RankBoardEntry>()
+    val earliestMillisByMember = mutableMapOf<String, Long>()
+    val earliestTxByMember = mutableMapOf<String, String>()
+    val advanceTotalByMember = mutableMapOf<String, Long>()
 
-    val grouped = eligible.groupBy { it.memberId }.map { (memberId, list) ->
-        val monthly = list.filter { it.paymentKind != "advance" }
-        val advance = list.filter { it.paymentKind == "advance" }
-        val earliestEntry = (if (monthly.isNotEmpty()) monthly else list)
-            .minWithOrNull(compareBy<RankBoardEntry> { it.submittedAtMillis }.thenBy { it.transactionId })
+    // Track advance totals for optional informational reference
+    confirmedForYear.forEach { (e, _) ->
+        if (e.paymentKind == "advance") {
+            advanceTotalByMember[e.memberId] = (advanceTotalByMember[e.memberId] ?: 0L) + e.amount
+        }
+    }
+
+    // Score each month independently (1..12)
+    val byMonth = confirmedForYear.groupBy { it.month }
+    for (month in 1..12) {
+        val monthEntries = byMonth[month] ?: continue
+        // One counted entry per member per month: prefer earliest regular "monthly", else earliest "advance"
+        val pickedPerMember = monthEntries
+            .groupBy { it.entry.memberId }
+            .values
+            .mapNotNull { list ->
+                val monthly = list.filter { it.entry.paymentKind != "advance" }
+                val pool = if (monthly.isNotEmpty()) monthly else list
+                pool.minWithOrNull(
+                    compareBy<NormalizedEntry> { it.entry.submittedAtMillis }
+                        .thenBy { it.entry.transactionId }
+                        .thenBy { it.entry.id }
+                )?.entry
+            }
+            .sortedWith(
+                compareBy<RankBoardEntry> { it.submittedAtMillis }
+                    .thenBy { it.transactionId }
+                    .thenBy { it.memberId }
+            )
+
+        val monthKey = String.format(Locale.US, "%04d-%02d", year, month)
+        val totalInMonth = pickedPerMember.size
+        pickedPerMember.forEachIndexed { idx, entry ->
+            val position = idx + 1
+            val pts = pointsForMonthlyPosition(position)
+            breakdownByMember.getOrPut(entry.memberId) { mutableListOf() }.add(
+                MonthlyRankDetail(
+                    month = month,
+                    monthKey = monthKey,
+                    monthlyRank = position,
+                    totalPaidInMonth = totalInMonth,
+                    pointsEarned = pts,
+                    submittedAtMillis = entry.submittedAtMillis,
+                    transactionId = entry.transactionId,
+                    paymentKind = entry.paymentKind
+                )
+            )
+            val prevEarliest = earliestMillisByMember[entry.memberId]
+            if (prevEarliest == null || entry.submittedAtMillis < prevEarliest ||
+                (entry.submittedAtMillis == prevEarliest && entry.transactionId < (earliestTxByMember[entry.memberId] ?: ""))
+            ) {
+                earliestMillisByMember[entry.memberId] = entry.submittedAtMillis
+                earliestTxByMember[entry.memberId] = entry.transactionId
+            }
+            latestEntryByMember[entry.memberId] = entry
+        }
+    }
+
+    val standings = breakdownByMember.map { (memberId, details) ->
+        val sortedDetails = details.sortedBy { it.month }
+        val totalAnnualPts = sortedDetails.sumOf { it.pointsEarned }
+        val fallbackEntry = latestEntryByMember[memberId]
         val profile = memberLookup[memberId]
-        Acc(
+        MemberRankStanding(
+            rank = 0, // assigned after annual sort
             memberId = memberId,
-            memberCode = profile?.memberCode?.ifBlank { earliestEntry?.memberCode.orEmpty() }
-                ?: earliestEntry?.memberCode.orEmpty(),
-            memberName = profile?.fullName?.ifBlank { earliestEntry?.memberName.orEmpty() }
-                ?: earliestEntry?.memberName.orEmpty(),
-            photoBase64 = profile?.photoBase64?.ifBlank { earliestEntry?.photoBase64.orEmpty() }
-                ?: earliestEntry?.photoBase64.orEmpty(),
-            earliestMillis = earliestEntry?.submittedAtMillis ?: Long.MAX_VALUE,
-            earliestTxId = earliestEntry?.transactionId.orEmpty(),
-            monthlyCount = monthly.size,
-            advanceTotal = advance.sumOf { it.amount }
+            memberCode = profile?.memberCode?.ifBlank { fallbackEntry?.memberCode.orEmpty() }
+                ?: fallbackEntry?.memberCode.orEmpty(),
+            memberName = profile?.fullName?.ifBlank { fallbackEntry?.memberName.orEmpty() }
+                ?: fallbackEntry?.memberName.orEmpty(),
+            photoBase64 = profile?.photoBase64?.ifBlank { fallbackEntry?.photoBase64.orEmpty() }
+                ?: fallbackEntry?.photoBase64.orEmpty(),
+            earliestSubmissionMillis = earliestMillisByMember[memberId] ?: Long.MAX_VALUE,
+            transactionId = earliestTxByMember[memberId].orEmpty(),
+            monthlySubmissionsCount = sortedDetails.size,
+            advanceSavingsTotal = advanceTotalByMember[memberId] ?: 0L,
+            baseScore = totalAnnualPts,
+            advanceBonusScore = 0,
+            totalScore = totalAnnualPts,
+            year = year,
+            monthsCounted = sortedDetails.size,
+            monthlyBreakdown = sortedDetails
         )
-    }
-
-    // Sort: earliest submission first (ties broken by transactionId); advance savings give bonus points
-    val scored = grouped.map { acc ->
-        val baseScore = acc.monthlyCount * 100
-        val advanceBonus = ((acc.advanceTotal / SHARE_UNIT_PRICE) * ADVANCE_BONUS_POINTS_PER_SHARE).toInt()
-        acc to (baseScore + advanceBonus)
     }.sortedWith(
-        compareByDescending<Pair<Acc, Int>> { it.second }
-            .thenBy { it.first.earliestMillis }
-            .thenBy { it.first.earliestTxId }
+        compareByDescending<MemberRankStanding> { it.totalScore }
+            .thenByDescending { it.monthsCounted }
+            .thenBy { it.earliestSubmissionMillis }
+            .thenBy { it.transactionId }
     )
 
-    return scored.mapIndexed { idx, (acc, totalScore) ->
-        MemberRankStanding(
-            rank = idx + 1,
-            memberId = acc.memberId,
-            memberCode = acc.memberCode,
-            memberName = acc.memberName,
-            photoBase64 = acc.photoBase64,
-            earliestSubmissionMillis = acc.earliestMillis,
-            transactionId = acc.earliestTxId,
-            monthlySubmissionsCount = acc.monthlyCount,
-            advanceSavingsTotal = acc.advanceTotal,
-            baseScore = acc.monthlyCount * 100,
-            advanceBonusScore = ((acc.advanceTotal / SHARE_UNIT_PRICE) * ADVANCE_BONUS_POINTS_PER_SHARE).toInt(),
-            totalScore = totalScore
-        )
-    }
+    return standings.mapIndexed { idx, standing -> standing.copy(rank = idx + 1) }
 }
 
 fun toBengaliDigits(input: String): String {
@@ -686,6 +864,60 @@ fun formatDigits(input: String, language: AppLanguage): String =
 fun formatTaka(amount: Long, showSign: Boolean = false, isExpense: Boolean = false): String =
     formatMoney(amount, AppLanguage.BN, showSign, isExpense)
 
+private val BANGLADESH_TZ: TimeZone = TimeZone.getTimeZone("Asia/Dhaka")
+
+private val inrNumberFormatThreadLocal = object : ThreadLocal<NumberFormat>() {
+    override fun initialValue(): NumberFormat =
+        NumberFormat.getNumberInstance(Locale.forLanguageTag("en-IN"))
+}
+
+private val dateEnFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val dateBnFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag("bn-BD")).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val fullDateEnFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("dd MMMM yyyy", Locale.ENGLISH).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val fullDateBnFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("dd MMMM yyyy", Locale.forLanguageTag("bn-BD")).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val timeFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("h:mm a", Locale.ENGLISH).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val timeWithSecondsFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("h:mm:ss a", Locale.ENGLISH).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val monthYearEnFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("MMMM yyyy", Locale.ENGLISH).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val monthYearBnFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("MMMM yyyy", Locale.forLanguageTag("bn-BD")).apply { timeZone = BANGLADESH_TZ }
+}
+
+private val decodedBitmapCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+}
+
+private fun bitmapCacheKey(base64: String): String =
+    "${base64.length}_${base64.hashCode()}_${base64.take(12)}_${base64.takeLast(12)}"
+
 fun formatMoney(
     amount: Long,
     language: AppLanguage,
@@ -693,7 +925,7 @@ fun formatMoney(
     isExpense: Boolean = false
 ): String {
     val absValue = kotlin.math.abs(amount)
-    val formatted = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-IN")).format(absValue)
+    val formatted = inrNumberFormatThreadLocal.get()!!.format(absValue)
     val digits = formatDigits(formatted, language)
     return when {
         showSign && isExpense -> "-৳ $digits"
@@ -706,10 +938,7 @@ fun formatMoney(
 fun formatBengaliDate(millis: Long): String = formatLocalizedDate(millis, AppLanguage.BN)
 
 fun formatLocalizedDate(millis: Long, language: AppLanguage): String {
-    val locale = if (language == AppLanguage.EN) Locale.ENGLISH else Locale.forLanguageTag("bn-BD")
-    val sdf = SimpleDateFormat("dd MMM yyyy", locale).apply {
-        timeZone = TimeZone.getTimeZone("Asia/Dhaka")
-    }
+    val sdf = if (language == AppLanguage.EN) dateEnFormatThreadLocal.get()!! else dateBnFormatThreadLocal.get()!!
     val formatted = sdf.format(Date(millis))
     return if (language == AppLanguage.EN) formatted else toBengaliDigits(formatted)
 }
@@ -717,10 +946,62 @@ fun formatLocalizedDate(millis: Long, language: AppLanguage): String {
 /** Formats exact Bangladesh Time (GMT+6): e.g. "25 December 2026 • 7:10 PM" */
 fun formatBangladeshDateTime(millis: Long, language: AppLanguage): String {
     if (millis <= 0L) return "—"
-    val tz = TimeZone.getTimeZone("Asia/Dhaka")
-    val locale = if (language == AppLanguage.EN) Locale.ENGLISH else Locale.forLanguageTag("bn-BD")
-    val datePart = SimpleDateFormat("dd MMMM yyyy", locale).apply { timeZone = tz }.format(Date(millis))
-    val timePart = SimpleDateFormat("h:mm a", Locale.ENGLISH).apply { timeZone = tz }.format(Date(millis))
+    val date = Date(millis)
+    val datePart = (if (language == AppLanguage.EN) fullDateEnFormatThreadLocal.get()!! else fullDateBnFormatThreadLocal.get()!!).format(date)
+    val timePart = timeFormatThreadLocal.get()!!.format(date)
+    return if (language == AppLanguage.EN) {
+        "$datePart • $timePart"
+    } else {
+        "${toBengaliDigits(datePart)} • ${toBengaliDigits(timePart)}"
+    }
+}
+
+/**
+ * Resolves the best date + exact time-of-day (HH:mm:ss) for a [LedgerTransaction].
+ * If [LedgerTransaction.dateMillis] is midnight (from a date picker), borrows exact HH:mm:ss
+ * from [LedgerTransaction.submittedAtMillis] or [LedgerTransaction.createdAt].
+ */
+fun effectiveTransactionDateTimeMillis(tx: LedgerTransaction): Long {
+    val dateMillis = tx.dateMillis
+    val cal = Calendar.getInstance(BANGLADESH_TZ)
+    fun hasNonZeroTime(ms: Long): Boolean {
+        if (ms <= 0L) return false
+        cal.timeInMillis = ms
+        return cal.get(Calendar.HOUR_OF_DAY) != 0 ||
+            cal.get(Calendar.MINUTE) != 0 ||
+            cal.get(Calendar.SECOND) != 0
+    }
+
+    val createdMs = tx.createdAt?.toDate()?.time ?: 0L
+    if (dateMillis <= 0L) {
+        return when {
+            tx.submittedAtMillis > 0L -> tx.submittedAtMillis
+            createdMs > 0L -> createdMs
+            else -> 0L
+        }
+    }
+    if (hasNonZeroTime(dateMillis)) return dateMillis
+
+    val timeSourceMs = when {
+        hasNonZeroTime(tx.submittedAtMillis) -> tx.submittedAtMillis
+        hasNonZeroTime(createdMs) -> createdMs
+        else -> return dateMillis
+    }
+
+    val dateCal = Calendar.getInstance(BANGLADESH_TZ).apply { timeInMillis = dateMillis }
+    val timeCal = Calendar.getInstance(BANGLADESH_TZ).apply { timeInMillis = timeSourceMs }
+    dateCal.set(Calendar.HOUR_OF_DAY, timeCal.get(Calendar.HOUR_OF_DAY))
+    dateCal.set(Calendar.MINUTE, timeCal.get(Calendar.MINUTE))
+    dateCal.set(Calendar.SECOND, timeCal.get(Calendar.SECOND))
+    return dateCal.timeInMillis
+}
+
+/** Formats exact Bangladesh date & time including hours, minutes, and seconds (GMT+6). */
+fun formatBangladeshDateTimeWithSeconds(millis: Long, language: AppLanguage): String {
+    if (millis <= 0L) return "—"
+    val date = Date(millis)
+    val datePart = (if (language == AppLanguage.EN) dateEnFormatThreadLocal.get()!! else dateBnFormatThreadLocal.get()!!).format(date)
+    val timePart = timeWithSecondsFormatThreadLocal.get()!!.format(date)
     return if (language == AppLanguage.EN) {
         "$datePart • $timePart"
     } else {
@@ -730,25 +1011,29 @@ fun formatBangladeshDateTime(millis: Long, language: AppLanguage): String {
 
 fun formatBangladeshTimeOnly(millis: Long, language: AppLanguage): String {
     if (millis <= 0L) return "—"
-    val tz = TimeZone.getTimeZone("Asia/Dhaka")
-    val timePart = SimpleDateFormat("h:mm a", Locale.ENGLISH).apply { timeZone = tz }.format(Date(millis))
+    val timePart = timeFormatThreadLocal.get()!!.format(Date(millis))
     return if (language == AppLanguage.EN) timePart else toBengaliDigits(timePart)
 }
 
 fun formatLocalizedMonthYear(millis: Long, language: AppLanguage): String {
-    val locale = if (language == AppLanguage.EN) Locale.ENGLISH else Locale.forLanguageTag("bn-BD")
-    val sdf = SimpleDateFormat("MMMM yyyy", locale).apply {
-        timeZone = TimeZone.getTimeZone("Asia/Dhaka")
-    }
+    val sdf = if (language == AppLanguage.EN) monthYearEnFormatThreadLocal.get()!! else monthYearBnFormatThreadLocal.get()!!
     val formatted = sdf.format(Date(millis))
     return if (language == AppLanguage.EN) formatted else toBengaliDigits(formatted)
 }
 
 fun decodeBase64ToBitmap(base64: String): Bitmap? {
     if (base64.isBlank()) return null
+    val key = bitmapCacheKey(base64)
+    decodedBitmapCache.get(key)?.let { cached ->
+        if (!cached.isRecycled) return cached
+    }
     return try {
         val bytes = Base64.decode(base64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (decoded != null) {
+            decodedBitmapCache.put(key, decoded)
+        }
+        decoded
     } catch (_: Exception) {
         null
     }
@@ -797,6 +1082,46 @@ fun encodeImageUriToBase64(
     val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
     if (encoded.length > maxBase64Len) {
         Result.failure(IllegalArgumentException("ছবিটি অনেক বড়, অনুগ্রহ করে ছোট ছবি নির্বাচন করুন।"))
+    } else {
+        Result.success(encoded)
+    }
+} catch (e: Exception) {
+    Result.failure(e)
+}
+
+fun encodeBitmapToBase64(
+    bitmap: Bitmap,
+    maxDim: Int = 800,
+    maxBytes: Int = 210_000,
+    maxBase64Len: Int = 290_000
+): Result<String> = try {
+    val maxSide = max(bitmap.width, bitmap.height)
+    val scaled = if (maxSide > maxDim) {
+        val ratio = maxDim.toFloat() / maxSide.toFloat()
+        Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * ratio).toInt().coerceAtLeast(1),
+            (bitmap.height * ratio).toInt().coerceAtLeast(1),
+            true
+        )
+    } else {
+        bitmap
+    }
+
+    var quality = 84
+    var bytes: ByteArray
+    do {
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        bytes = baos.toByteArray()
+        quality -= 12
+    } while (bytes.size > maxBytes && quality >= 28)
+
+    if (scaled != bitmap) scaled.recycle()
+
+    val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    if (encoded.length > maxBase64Len) {
+        Result.failure(IllegalArgumentException("ছবিটি অনেক বড়, অনুগ্রহ করে ছোট ছবি ব্যবহার করুন।"))
     } else {
         Result.success(encoded)
     }

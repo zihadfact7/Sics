@@ -13,11 +13,15 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -41,6 +45,7 @@ private const val COLLECTION_RULES = "rules"
 private const val COLLECTION_CONTACTS = "contacts"
 private const val COLLECTION_PAYMENT_METHODS = "payment_methods"
 private const val COLLECTION_PAYMENT_SUBMISSIONS = "payment_submissions"
+private const val COLLECTION_PUBLIC_MEMBERS = "public_members"
 
 class SomitiRepository(
     private val db: FirebaseFirestore,
@@ -62,6 +67,43 @@ class SomitiRepository(
     private fun isEmailValid(email: String): Boolean =
         email.length in 5..128 &&
             Regex("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$").matches(email)
+
+    private fun isTransientFirestoreError(error: Throwable): Boolean {
+        if (error is CancellationException && error.findFirestoreError() == null) return false
+        val fsErr = error.findFirestoreError() ?: return false
+        return fsErr.code != FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+            fsErr.code != FirebaseFirestoreException.Code.UNAUTHENTICATED
+    }
+
+    private fun <T> Flow<T>.retryTransient(maxAttempts: Long = 5L): Flow<T> =
+        retryWhen { cause, attempt ->
+            if (attempt < maxAttempts && auth.currentUser != null && isTransientFirestoreError(cause)) {
+                delay(1500L * (attempt + 1L).coerceAtMost(4L))
+                true
+            } else {
+                false
+            }
+        }
+
+    private suspend fun syncPublicMemberDepositDelta(
+        batch: com.google.firebase.firestore.WriteBatch,
+        memberId: String,
+        delta: Long
+    ) {
+        if (memberId.isBlank() || delta == 0L) return
+        val pubRef = db.collection(COLLECTION_PUBLIC_MEMBERS).document(memberId)
+        val pubSnap = pubRef.get().await()
+        if (pubSnap.exists()) {
+            val safeTotal = ((pubSnap.getLong("totalDeposited") ?: 0L) + delta).coerceAtLeast(0L)
+            batch.update(
+                pubRef,
+                mapOf(
+                    "totalDeposited" to safeTotal,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
+    }
 
     // --- Role Resolution (Admin vs Admin-Approved Member vs Pending) ---
     suspend fun resolveIsAdmin(uid: String, email: String?, emailVerified: Boolean): Boolean {
@@ -107,6 +149,7 @@ class SomitiRepository(
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ) ?: SocietySettings()
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -206,6 +249,51 @@ class SomitiRepository(
         }
     }
 
+    suspend fun updateMonthlySnapshot(
+        monthKey: String,
+        dayOfMonth: Long,
+        collected: Long,
+        due: Long,
+        expense: Long,
+        txCount: Long,
+        fallbackSocietyName: String = "SICS"
+    ): Result<Unit> {
+        val path = "$COLLECTION_SETTINGS/$DOC_SOCIETY_SETTINGS"
+        return try {
+            val uid = requireUserId()
+            val safeKey = monthKey.trim().take(7)
+            val safeDay = dayOfMonth.coerceIn(0L, 31L)
+            val safeCollected = collected.coerceIn(0L, 1_000_000_000L)
+            val safeDue = due.coerceIn(0L, 1_000_000_000L)
+            val safeExpense = expense.coerceIn(0L, 1_000_000_000L)
+            val safeTxCount = txCount.coerceIn(0L, 1_000_000L)
+            val docRef = db.collection(COLLECTION_SETTINGS).document(DOC_SOCIETY_SETTINGS)
+            val existing = docRef.get().await()
+            val fields = mapOf(
+                "monthlySnapshotKey" to safeKey,
+                "monthlySnapshotDay" to safeDay,
+                "monthlySnapshotCollected" to safeCollected,
+                "monthlySnapshotDue" to safeDue,
+                "monthlySnapshotExpense" to safeExpense,
+                "monthlySnapshotTxCount" to safeTxCount,
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (existing.exists()) {
+                docRef.update(fields).await()
+            } else {
+                val safeName = fallbackSocietyName.trim().ifBlank { "SICS" }.take(80)
+                docRef.set(fields + mapOf("societyName" to safeName)).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- Members ---
     fun observeAllMembers(): Flow<List<Member>> = flow {
         val uid = requireUserId()
@@ -219,6 +307,7 @@ class SomitiRepository(
                     ).filter { !it.archived }
                         .sortedBy { it.memberCode.ifBlank { it.fullName } }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -240,8 +329,9 @@ class SomitiRepository(
                     snapshot.toObjects(
                         Member::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).firstOrNull()
+                    ).firstOrNull { !it.archived }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -264,8 +354,9 @@ class SomitiRepository(
                     snapshot.toObjects(
                         Member::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).firstOrNull()
+                    ).firstOrNull { !it.archived }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -333,10 +424,26 @@ class SomitiRepository(
             }
             path = memberRef.path
 
-            // Strict uniqueness check for BOTH Gmail and Mobile Number
-            if (cleanEmail.isNotEmpty()) {
-                val existingAuthSnap = db.collection(COLLECTION_AUTHORIZED_EMAILS)
-                    .document(cleanEmail).get().await()
+            val oldEmail = if (!isCreate) normalizedEmail(existingMember.email) else ""
+            val oldPhoneKey = if (!isCreate) {
+                existingMember.phoneKey.ifBlank { ContactNormalizer.normalizePhoneKey(existingMember.phone) }
+            } else ""
+
+            val authEmailRef = if (cleanEmail.isNotEmpty()) {
+                db.collection(COLLECTION_AUTHORIZED_EMAILS).document(cleanEmail)
+            } else null
+            val phoneRef = if (cleanPhoneKey.isNotEmpty()) {
+                db.collection(COLLECTION_MEMBER_PHONES).document(cleanPhoneKey)
+            } else null
+
+            // Single parallel round-trip for uniqueness checks + existence (reused in batch below)
+            val (existingAuthSnap, existingPhoneSnap) = coroutineScope {
+                val authDeferred = async { authEmailRef?.get()?.await() }
+                val phoneDeferred = async { phoneRef?.get()?.await() }
+                authDeferred.await() to phoneDeferred.await()
+            }
+
+            if (existingAuthSnap != null) {
                 val ownerMemberId = existingAuthSnap.getString("memberId").orEmpty()
                 if (existingAuthSnap.exists() && ownerMemberId.isNotEmpty() && ownerMemberId != memberRef.id) {
                     return Result.failure(
@@ -344,9 +451,7 @@ class SomitiRepository(
                     )
                 }
             }
-            if (cleanPhoneKey.isNotEmpty()) {
-                val existingPhoneSnap = db.collection(COLLECTION_MEMBER_PHONES)
-                    .document(cleanPhoneKey).get().await()
+            if (existingPhoneSnap != null) {
                 val ownerMemberId = existingPhoneSnap.getString("memberId").orEmpty()
                 if (existingPhoneSnap.exists() && ownerMemberId.isNotEmpty() && ownerMemberId != memberRef.id) {
                     return Result.failure(
@@ -356,6 +461,7 @@ class SomitiRepository(
             }
 
             val batch = db.batch()
+            var publicFieldsChanged = isCreate
             if (isCreate) {
                 val payload = mutableMapOf<String, Any>(
                     "memberCode" to cleanCode,
@@ -380,90 +486,149 @@ class SomitiRepository(
                 if (cleanNote.isNotEmpty()) payload["note"] = cleanNote
                 batch.set(memberRef, payload)
             } else {
+                // Only send fields that actually changed (avoids re-uploading unchanged 140KB–280KB base64 photos!)
                 val payload = mutableMapOf<String, Any>(
-                    "memberCode" to cleanCode,
-                    "fullName" to cleanName,
-                    "email" to cleanEmail,
-                    "phone" to cleanPhone,
-                    "phoneKey" to cleanPhoneKey,
-                    "designation" to cleanDesignation,
-                    "shareCount" to cleanShares,
-                    "monthlyTarget" to computedMonthlyTarget,
-                    "totalDeposited" to totalDeposited,
-                    "nidOrBirthReg" to cleanNid,
-                    "idDocImageBase64" to cleanIdDoc,
-                    "photoBase64" to cleanPhoto,
-                    "status" to cleanStatus,
-                    "note" to cleanNote,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                batch.update(memberRef, payload)
+                if (cleanCode != existingMember.memberCode) {
+                    payload["memberCode"] = cleanCode
+                    publicFieldsChanged = true
+                }
+                if (cleanName != existingMember.fullName) {
+                    payload["fullName"] = cleanName
+                    publicFieldsChanged = true
+                }
+                if (cleanEmail != existingMember.email) payload["email"] = cleanEmail
+                if (cleanPhone != existingMember.phone) {
+                    payload["phone"] = cleanPhone
+                    if (existingMember.showPhonePublic) publicFieldsChanged = true
+                }
+                if (cleanPhoneKey != existingMember.phoneKey) payload["phoneKey"] = cleanPhoneKey
+                if (cleanDesignation != existingMember.designation) {
+                    payload["designation"] = cleanDesignation
+                    publicFieldsChanged = true
+                }
+                if (cleanShares != existingMember.effectiveShareCount) {
+                    payload["shareCount"] = cleanShares
+                    publicFieldsChanged = true
+                }
+                if (computedMonthlyTarget != existingMember.monthlyTarget) {
+                    payload["monthlyTarget"] = computedMonthlyTarget
+                    publicFieldsChanged = true
+                }
+                if (totalDeposited != existingMember.totalDeposited) {
+                    payload["totalDeposited"] = totalDeposited
+                    publicFieldsChanged = true
+                }
+                if (cleanNid != existingMember.nidOrBirthReg) payload["nidOrBirthReg"] = cleanNid
+                if (cleanIdDoc != existingMember.idDocImageBase64) payload["idDocImageBase64"] = cleanIdDoc
+                if (cleanPhoto != existingMember.photoBase64) {
+                    payload["photoBase64"] = cleanPhoto
+                    publicFieldsChanged = true
+                }
+                if (cleanStatus != existingMember.status) {
+                    payload["status"] = cleanStatus
+                    publicFieldsChanged = true
+                }
+                if (cleanNote != existingMember.note) payload["note"] = cleanNote
 
-                val oldEmail = normalizedEmail(existingMember.email)
+                if (payload.size > 1) {
+                    batch.update(memberRef, payload)
+                }
+
                 if (oldEmail.isNotEmpty() && oldEmail != cleanEmail && isEmailValid(oldEmail)) {
                     batch.delete(db.collection(COLLECTION_AUTHORIZED_EMAILS).document(oldEmail))
-                }
-                val oldPhoneKey = existingMember.phoneKey.ifBlank {
-                    ContactNormalizer.normalizePhoneKey(existingMember.phone)
                 }
                 if (oldPhoneKey.isNotEmpty() && oldPhoneKey != cleanPhoneKey && ContactNormalizer.isValidPhoneKey(oldPhoneKey)) {
                     batch.delete(db.collection(COLLECTION_MEMBER_PHONES).document(oldPhoneKey))
                 }
             }
 
-            // Keep /authorized_emails synced atomically for uniqueness
-            if (cleanEmail.isNotEmpty()) {
-                val authEmailRef = db.collection(COLLECTION_AUTHORIZED_EMAILS).document(cleanEmail)
-                val existingAuth = authEmailRef.get().await()
-                if (existingAuth.exists()) {
-                    batch.update(
-                        authEmailRef,
-                        mapOf(
-                            "memberId" to memberRef.id,
-                            "active" to (cleanStatus == "active"),
-                            "updatedAt" to FieldValue.serverTimestamp()
+            // Mirror public directory entry atomically in the same batch when created or public fields changed
+            if (publicFieldsChanged && cleanName.length >= 2) {
+                val publicRef = db.collection(COLLECTION_PUBLIC_MEMBERS).document(memberRef.id)
+                val showPhonePublic = existingMember?.showPhonePublic ?: false
+                val publicPayload = mapOf(
+                    "memberId" to memberRef.id,
+                    "memberCode" to cleanCode.ifBlank { "SM-001" }.take(30),
+                    "fullName" to cleanName.take(80),
+                    "photoBase64" to cleanPhoto,
+                    "address" to (existingMember?.address?.trim().orEmpty().take(200)),
+                    "publicPhone" to if (showPhonePublic) cleanPhone.take(30) else "",
+                    "designation" to cleanDesignation.ifBlank { "সদস্য" }.take(40),
+                    "shareCount" to cleanShares,
+                    "monthlyTarget" to computedMonthlyTarget.coerceIn(0L, 10_000_000L),
+                    "totalDeposited" to totalDeposited.coerceIn(0L, 1_000_000_000L),
+                    "status" to cleanStatus,
+                    "archived" to (existingMember?.archived ?: false),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(publicRef, publicPayload)
+            }
+
+            // Keep /authorized_emails synced atomically (reusing snapshot from parallel check above)
+            if (authEmailRef != null && existingAuthSnap != null) {
+                val shouldWriteAuth = isCreate ||
+                    !existingAuthSnap.exists() ||
+                    cleanEmail != oldEmail ||
+                    existingAuthSnap.getString("memberId").orEmpty() != memberRef.id ||
+                    existingAuthSnap.getBoolean("active") != (cleanStatus == "active")
+                if (shouldWriteAuth) {
+                    if (existingAuthSnap.exists()) {
+                        batch.update(
+                            authEmailRef,
+                            mapOf(
+                                "memberId" to memberRef.id,
+                                "active" to (cleanStatus == "active"),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
-                } else {
-                    batch.set(
-                        authEmailRef,
-                        mapOf(
-                            "email" to cleanEmail,
-                            "memberId" to memberRef.id,
-                            "active" to (cleanStatus == "active"),
-                            "addedBy" to uid,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    } else {
+                        batch.set(
+                            authEmailRef,
+                            mapOf(
+                                "email" to cleanEmail,
+                                "memberId" to memberRef.id,
+                                "active" to (cleanStatus == "active"),
+                                "addedBy" to uid,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
+                    }
                 }
             }
 
-            // Keep /member_phones synced atomically for uniqueness
-            if (cleanPhoneKey.isNotEmpty()) {
-                val phoneRef = db.collection(COLLECTION_MEMBER_PHONES).document(cleanPhoneKey)
-                val existingPhone = phoneRef.get().await()
-                if (existingPhone.exists()) {
-                    batch.update(
-                        phoneRef,
-                        mapOf(
-                            "memberId" to memberRef.id,
-                            "active" to (cleanStatus == "active"),
-                            "updatedAt" to FieldValue.serverTimestamp()
+            // Keep /member_phones synced atomically (reusing snapshot from parallel check above)
+            if (phoneRef != null && existingPhoneSnap != null) {
+                val shouldWritePhone = isCreate ||
+                    !existingPhoneSnap.exists() ||
+                    cleanPhoneKey != oldPhoneKey ||
+                    existingPhoneSnap.getString("memberId").orEmpty() != memberRef.id ||
+                    existingPhoneSnap.getBoolean("active") != (cleanStatus == "active")
+                if (shouldWritePhone) {
+                    if (existingPhoneSnap.exists()) {
+                        batch.update(
+                            phoneRef,
+                            mapOf(
+                                "memberId" to memberRef.id,
+                                "active" to (cleanStatus == "active"),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
-                } else {
-                    batch.set(
-                        phoneRef,
-                        mapOf(
-                            "phoneKey" to cleanPhoneKey,
-                            "memberId" to memberRef.id,
-                            "active" to (cleanStatus == "active"),
-                            "addedBy" to uid,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    } else {
+                        batch.set(
+                            phoneRef,
+                            mapOf(
+                                "phoneKey" to cleanPhoneKey,
+                                "memberId" to memberRef.id,
+                                "active" to (cleanStatus == "active"),
+                                "addedBy" to uid,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -484,6 +649,7 @@ class SomitiRepository(
             require(member.id.isNotBlank()) { "সদস্য আইডি পাওয়া যায়নি।" }
             val batch = db.batch()
             batch.delete(db.collection(COLLECTION_MEMBERS).document(member.id))
+            batch.delete(db.collection(COLLECTION_PUBLIC_MEMBERS).document(member.id))
             val cleanEmail = normalizedEmail(member.email)
             if (isEmailValid(cleanEmail)) {
                 batch.delete(db.collection(COLLECTION_AUTHORIZED_EMAILS).document(cleanEmail))
@@ -521,6 +687,7 @@ class SomitiRepository(
                                 .thenByDescending { it.createdAt ?: Timestamp(0, 0) }
                         )
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -540,7 +707,10 @@ class SomitiRepository(
         amount: Long,
         fineAmount: Long = 0L,
         dateMillis: Long,
-        linkedMember: Member?
+        linkedMember: Member?,
+        paymentMethod: String = "",
+        receivedBy: String = "",
+        proofBase64: String = ""
     ): Result<Unit> {
         var path = COLLECTION_TRANSACTIONS
         return try {
@@ -565,48 +735,119 @@ class SomitiRepository(
             }
             path = txRef.path
 
-            val memberId = if (cleanType == "income") linkedMember?.id.orEmpty() else ""
-            val memberName = if (cleanType == "income") linkedMember?.fullName.orEmpty() else ""
-            val memberEmail = if (cleanType == "income") normalizedEmail(linkedMember?.email.orEmpty()) else ""
+            val isFineCategory = cleanType == "income" && (
+                cleanCategory == "জরিমানা আদায়" ||
+                    cleanTitle.startsWith("Late Payment Fine", ignoreCase = true)
+                )
+            val safeMethod = if (cleanType == "income" && !isFineCategory &&
+                paymentMethod in setOf("", "hand_cash", "bank", "bkash", "nagad")
+            ) paymentMethod else ""
+            val safeReceivedBy = if (safeMethod == "hand_cash") receivedBy.trim().take(80) else ""
+            val safeProofBase64 = if (safeMethod in setOf("bank", "bkash", "nagad")) proofBase64.take(280_000) else ""
+
+            val memberId = if (cleanType == "income" && !isFineCategory) linkedMember?.id.orEmpty() else ""
+            val memberName = if (cleanType == "income" && !isFineCategory) linkedMember?.fullName.orEmpty() else ""
+            val memberEmail = if (cleanType == "income" && !isFineCategory) normalizedEmail(linkedMember?.email.orEmpty()) else ""
 
             if (isCreate) {
-                val payload = mutableMapOf<String, Any>(
-                    "type" to cleanType,
-                    "category" to cleanCategory,
-                    "title" to cleanTitle,
-                    "amount" to amount,
-                    "dateMillis" to dateMillis,
-                    "createdBy" to uid,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (cleanFine > 0L) {
-                    payload["fineAmount"] = cleanFine
-                }
-                if (memberId.isNotEmpty()) {
-                    payload["memberId"] = memberId
-                    payload["memberName"] = memberName
-                    payload["memberEmail"] = memberEmail
-                }
-                batch.set(txRef, payload)
-
-                if (memberId.isNotEmpty()) {
-                    val mRef = db.collection(COLLECTION_MEMBERS).document(memberId)
-                    batch.update(
-                        mRef,
-                        mapOf(
-                            "totalDeposited" to FieldValue.increment(amount),
+                if (isFineCategory) {
+                    val fineTitle = if (cleanTitle.equals("জরিমানা আদায়", ignoreCase = true) ||
+                        cleanTitle.equals("জরিমানা", ignoreCase = true) ||
+                        cleanTitle.startsWith("Late Payment Fine", ignoreCase = true)
+                    ) {
+                        "Late Payment Fine – $amount BDT"
+                    } else cleanTitle
+                    val payload = mutableMapOf<String, Any>(
+                        "type" to "income",
+                        "category" to "জরিমানা আদায়",
+                        "title" to fineTitle.take(120),
+                        "amount" to amount,
+                        "dateMillis" to dateMillis,
+                        "paymentKind" to "late_fine",
+                        "isReturnable" to false,
+                        "returnedAmount" to 0L,
+                        "archived" to false,
+                        "createdBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    // Fine goes DIRECTLY to society fund balance — never added to member savings!
+                    batch.set(txRef, payload)
+                } else {
+                    val netSavings = (amount - cleanFine).coerceAtLeast(0L)
+                    if (netSavings > 0L) {
+                        val payload = mutableMapOf<String, Any>(
+                            "type" to cleanType,
+                            "category" to cleanCategory,
+                            "title" to cleanTitle,
+                            "amount" to netSavings,
+                            "dateMillis" to dateMillis,
+                            "archived" to false,
+                            "createdBy" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                    )
+                        if (safeMethod.isNotEmpty()) payload["paymentMethod"] = safeMethod
+                        if (safeReceivedBy.isNotEmpty()) payload["receivedBy"] = safeReceivedBy
+                        if (safeProofBase64.isNotEmpty()) payload["proofBase64"] = safeProofBase64
+                        if (memberId.isNotEmpty()) {
+                            payload["memberId"] = memberId
+                            payload["memberName"] = memberName
+                            payload["memberEmail"] = memberEmail
+                        }
+                        batch.set(txRef, payload)
+
+                        if (memberId.isNotEmpty()) {
+                            val mRef = db.collection(COLLECTION_MEMBERS).document(memberId)
+                            batch.update(
+                                mRef,
+                                mapOf(
+                                    "totalDeposited" to FieldValue.increment(netSavings),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                            syncPublicMemberDepositDelta(batch, memberId, netSavings)
+                        }
+                    }
+
+                    // Separate society-fund income transaction for the fine portion!
+                    if (cleanFine > 0L) {
+                        val fineRef = if (netSavings > 0L) {
+                            db.collection(COLLECTION_TRANSACTIONS).document()
+                        } else {
+                            txRef
+                        }
+                        batch.set(
+                            fineRef,
+                            mapOf(
+                                "type" to "income",
+                                "category" to "জরিমানা আদায়",
+                                "title" to "Late Payment Fine – $cleanFine BDT",
+                                "amount" to cleanFine,
+                                "dateMillis" to dateMillis,
+                                "paymentKind" to "late_fine",
+                                "isReturnable" to false,
+                                "returnedAmount" to 0L,
+                                "archived" to false,
+                                "createdBy" to uid,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
                 }
             } else {
+                val effectivePaymentKind = if (isFineCategory) "late_fine" else existingTx.paymentKind
                 val payload = mapOf<String, Any>(
                     "type" to cleanType,
                     "category" to cleanCategory,
-                    "title" to cleanTitle,
+                    "title" to if (isFineCategory) "Late Payment Fine – $amount BDT" else cleanTitle,
                     "amount" to amount,
-                    "fineAmount" to cleanFine,
+                    "fineAmount" to (if (isFineCategory) 0L else cleanFine),
+                    "paymentKind" to effectivePaymentKind,
+                    "paymentMethod" to safeMethod,
+                    "receivedBy" to safeReceivedBy,
+                    "proofBase64" to safeProofBase64,
                     "dateMillis" to dateMillis,
                     "memberId" to memberId,
                     "memberName" to memberName,
@@ -615,10 +856,12 @@ class SomitiRepository(
                 )
                 batch.update(txRef, payload)
 
-                // Reconcile member deposit totals cleanly if linked member or amount changed
-                val oldMemberId = if (existingTx.type == "income") existingTx.memberId else ""
-                val oldAmount = if (oldMemberId.isNotEmpty()) existingTx.amount else 0L
-                val newAmount = if (memberId.isNotEmpty()) amount else 0L
+                // Reconcile member deposit totals strictly on savings-only portion (fines excluded!)
+                val oldMemberId = if (existingTx.type == "income" && !existingTx.lateFineType && !existingTx.loanType) {
+                    existingTx.memberId
+                } else ""
+                val oldAmount = if (oldMemberId.isNotEmpty()) existingTx.savingsOnlyAmount else 0L
+                val newAmount = if (memberId.isNotEmpty() && !isFineCategory) (amount - cleanFine).coerceAtLeast(0L) else 0L
 
                 if (oldMemberId == memberId && memberId.isNotEmpty()) {
                     val delta = newAmount - oldAmount
@@ -633,6 +876,7 @@ class SomitiRepository(
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
+                        syncPublicMemberDepositDelta(batch, memberId, delta)
                     }
                 } else {
                     if (oldMemberId.isNotEmpty() && oldAmount > 0L) {
@@ -646,6 +890,7 @@ class SomitiRepository(
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 )
                             )
+                            syncPublicMemberDepositDelta(batch, oldMemberId, -oldAmount)
                         }
                     }
                     if (memberId.isNotEmpty() && newAmount > 0L) {
@@ -656,6 +901,7 @@ class SomitiRepository(
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
+                        syncPublicMemberDepositDelta(batch, memberId, newAmount)
                     }
                 }
             }
@@ -677,11 +923,12 @@ class SomitiRepository(
             require(tx.id.isNotBlank()) { "লেনদেন আইডি পাওয়া যায়নি।" }
             val batch = db.batch()
             batch.delete(db.collection(COLLECTION_TRANSACTIONS).document(tx.id))
-            if (tx.type == "income" && tx.memberId.isNotBlank() && tx.amount > 0L) {
+            val savingsToSubtract = tx.savingsOnlyAmount
+            if (tx.type == "income" && tx.memberId.isNotBlank() && savingsToSubtract > 0L) {
                 val memberRef = db.collection(COLLECTION_MEMBERS).document(tx.memberId)
                 val memberSnap = memberRef.get().await()
                 if (memberSnap.exists()) {
-                    val safeTotal = ((memberSnap.getLong("totalDeposited") ?: 0L) - tx.amount).coerceAtLeast(0L)
+                    val safeTotal = ((memberSnap.getLong("totalDeposited") ?: 0L) - savingsToSubtract).coerceAtLeast(0L)
                     batch.update(
                         memberRef,
                         mapOf(
@@ -689,6 +936,7 @@ class SomitiRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
+                    syncPublicMemberDepositDelta(batch, tx.memberId, -savingsToSubtract)
                 }
             }
             batch.commit().await()
@@ -713,6 +961,7 @@ class SomitiRepository(
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
+                .retryTransient()
                 .catch { error ->
                     val fsErr = error.findFirestoreError()
                     if (fsErr == null && error is CancellationException) throw error
@@ -1571,7 +1820,8 @@ class SomitiRepository(
         designation: String,
         phone: String,
         whatsappPhone: String,
-        orderIndex: Long
+        orderIndex: Long,
+        photoBase64: String = ""
     ): Result<Unit> {
         var path = COLLECTION_CONTACTS
         return try {
@@ -1580,11 +1830,13 @@ class SomitiRepository(
             val cleanDesig = designation.trim()
             val cleanPhone = phone.trim().take(30)
             val cleanWa = whatsappPhone.trim().take(30)
+            val cleanPhoto = photoBase64.trim()
             val cleanOrder = orderIndex.coerceIn(0L, 10_000L)
 
             require(cleanName.length in 2..80) { "ব্যক্তির নাম ২ থেকে ৮০ অক্ষরের মধ্যে দিন।" }
             require(cleanDesig.length in 1..60) { "পদবি লিখুন।" }
             require(cleanPhone.length in 6..30) { "সঠিক মোবাইল নম্বর দিন।" }
+            require(cleanPhoto.length <= 140_000) { "ছবির আকার বেশি বড় হয়ে গেছে। ছোট ছবি নির্বাচন করুন।" }
 
             val isCreate = existing == null || existing.id.isBlank()
             val docRef = if (isCreate) {
@@ -1605,6 +1857,7 @@ class SomitiRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (cleanWa.isNotEmpty()) payload["whatsappPhone"] = cleanWa
+                if (cleanPhoto.isNotEmpty()) payload["photoBase64"] = cleanPhoto
                 docRef.set(payload).await()
             } else {
                 docRef.update(
@@ -1613,6 +1866,7 @@ class SomitiRepository(
                         "designation" to cleanDesig,
                         "phone" to cleanPhone,
                         "whatsappPhone" to cleanWa,
+                        "photoBase64" to cleanPhoto,
                         "orderIndex" to cleanOrder,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -1811,7 +2065,8 @@ class SomitiRepository(
         fineAmount: Long,
         transactionId: String,
         senderNumber: String,
-        note: String
+        note: String,
+        screenshotBase64: String = ""
     ): Result<Pair<String, Long>> {
         var path = COLLECTION_PAYMENT_SUBMISSIONS
         return try {
@@ -1822,6 +2077,7 @@ class SomitiRepository(
             val cleanTxId = transactionId.trim().take(80)
             val cleanSender = senderNumber.trim().take(40)
             val cleanNote = note.trim().take(240)
+            val cleanScreenshot = screenshotBase64.trim()
             val cleanFine = fineAmount.coerceIn(0L, amount.coerceAtLeast(0L))
             val safeKind = if (paymentKind in setOf("monthly", "advance", "loan")) paymentKind else "monthly"
             val submittedAtMillis = System.currentTimeMillis()
@@ -1829,6 +2085,7 @@ class SomitiRepository(
             require(cleanLabel.isNotEmpty()) { "পেমেন্ট মাধ্যম নির্বাচন করুন।" }
             require(amount in 1..1_000_000_000) { "সঠিক টাকার পরিমাণ দিন।" }
             require(cleanTxId.length in 2..80) { "Transaction ID / রেফারেন্স নম্বর দিন।" }
+            require(cleanScreenshot.length <= 295_000) { "স্ক্রিনশটটি অনেক বড়, অনুগ্রহ করে ছোট ছবি নির্বাচন করুন।" }
 
             val docRef = db.collection(COLLECTION_PAYMENT_SUBMISSIONS).document()
             path = docRef.path
@@ -1852,6 +2109,7 @@ class SomitiRepository(
             method?.id?.takeIf { it.isNotBlank() }?.let { payload["methodId"] = it }
             if (cleanSender.isNotEmpty()) payload["senderNumber"] = cleanSender
             if (cleanNote.isNotEmpty()) payload["note"] = cleanNote
+            if (cleanScreenshot.isNotEmpty()) payload["screenshotBase64"] = cleanScreenshot
 
             docRef.set(payload).await()
             Result.success(docRef.id to submittedAtMillis)
@@ -1886,52 +2144,85 @@ class SomitiRepository(
                 )
             )
 
-            val txCategory = when (safeKind) {
-                "advance" -> "অগ্রিম সঞ্চয়"
-                "loan" -> "সমিতিকে ধার"
-                else -> "মাসিক শেয়ার সঞ্চয়"
-            }
-            val txTitle = when (safeKind) {
-                "advance" -> "অগ্রিম সঞ্চয় (${sub.methodLabel.take(30)} • ${sub.transactionId.take(20)})"
-                "loan" -> "সমিতিকে ধার (${sub.methodLabel.take(30)} • ${sub.transactionId.take(20)})"
-                else -> "অনলাইন সঞ্চয় (${sub.methodLabel.take(30)} • ${sub.transactionId.take(20)})"
-            }.take(120)
+            val fineAmt = sub.fineAmount.coerceIn(0L, sub.amount.coerceAtLeast(0L))
+            val netSavings = (sub.amount - fineAmt).coerceAtLeast(0L)
+            val nowMs = System.currentTimeMillis()
+            val submittedMs = sub.submittedAtMillis.takeIf { it > 0L } ?: nowMs
 
-            val txRef = db.collection(COLLECTION_TRANSACTIONS).document()
-            val txPayload = mutableMapOf<String, Any>(
-                "type" to "income",
-                "category" to txCategory,
-                "title" to txTitle,
-                "amount" to sub.amount,
-                "dateMillis" to System.currentTimeMillis(),
-                "submittedAtMillis" to (sub.submittedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()),
-                "paymentKind" to safeKind,
-                "isReturnable" to (safeKind == "loan"),
-                "returnedAmount" to 0L,
-                "archived" to false,
-                "createdBy" to adminUid,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (sub.fineAmount > 0L) txPayload["fineAmount"] = sub.fineAmount
-            if (sub.memberId.isNotBlank()) {
-                txPayload["memberId"] = sub.memberId
-                txPayload["memberName"] = sub.memberName
-                txPayload["memberEmail"] = normalizedEmail(sub.memberEmail)
-                val memberUpdates = mutableMapOf<String, Any>(
+            // 1. Member savings/advance/loan transaction (STRICTLY excludes any Late Payment Fine!)
+            if (netSavings > 0L) {
+                val txCategory = when (safeKind) {
+                    "advance" -> "অগ্রিম সঞ্চয়"
+                    "loan" -> "সমিতিকে ধার"
+                    else -> "মাসিক শেয়ার সঞ্চয়"
+                }
+                val txTitle = when (safeKind) {
+                    "advance" -> "অগ্রিম সঞ্চয় (${sub.methodLabel.take(30)} • ${sub.transactionId.take(20)})"
+                    "loan" -> "সমিতিকে ধার (${sub.methodLabel.take(30)} • ${sub.transactionId.take(20)})"
+                    else -> "অনলাইন সঞ্চয় (${sub.methodLabel.take(30)} • ${sub.transactionId.take(20)})"
+                }.take(120)
+
+                val txRef = db.collection(COLLECTION_TRANSACTIONS).document()
+                val txPayload = mutableMapOf<String, Any>(
+                    "type" to "income",
+                    "category" to txCategory,
+                    "title" to txTitle,
+                    "amount" to netSavings,
+                    "dateMillis" to nowMs,
+                    "submittedAtMillis" to submittedMs,
+                    "paymentKind" to safeKind,
+                    "isReturnable" to (safeKind == "loan"),
+                    "returnedAmount" to 0L,
+                    "archived" to false,
+                    "createdBy" to adminUid,
+                    "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                when (safeKind) {
-                    "loan" -> memberUpdates["loanToSocietyBalance"] = FieldValue.increment(sub.amount)
-                    "advance" -> {
-                        memberUpdates["totalDeposited"] = FieldValue.increment(sub.amount)
-                        memberUpdates["advanceBalance"] = FieldValue.increment(sub.amount)
+                if (sub.memberId.isNotBlank()) {
+                    txPayload["memberId"] = sub.memberId
+                    txPayload["memberName"] = sub.memberName
+                    txPayload["memberEmail"] = normalizedEmail(sub.memberEmail)
+                    val memberUpdates = mutableMapOf<String, Any>(
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    when (safeKind) {
+                        "loan" -> memberUpdates["loanToSocietyBalance"] = FieldValue.increment(netSavings)
+                        "advance" -> {
+                            memberUpdates["totalDeposited"] = FieldValue.increment(netSavings)
+                            memberUpdates["advanceBalance"] = FieldValue.increment(netSavings)
+                        }
+                        else -> memberUpdates["totalDeposited"] = FieldValue.increment(netSavings)
                     }
-                    else -> memberUpdates["totalDeposited"] = FieldValue.increment(sub.amount)
+                    batch.update(db.collection(COLLECTION_MEMBERS).document(sub.memberId), memberUpdates)
+                    if (safeKind != "loan") {
+                        syncPublicMemberDepositDelta(batch, sub.memberId, netSavings)
+                    }
                 }
-                batch.update(db.collection(COLLECTION_MEMBERS).document(sub.memberId), memberUpdates)
+                batch.set(txRef, txPayload)
             }
-            batch.set(txRef, txPayload)
+
+            // 2. Separate Society Fund transaction for Late Payment Fine (NEVER mixed with member balance/shares!)
+            if (fineAmt > 0L) {
+                val fineRef = db.collection(COLLECTION_TRANSACTIONS).document()
+                batch.set(
+                    fineRef,
+                    mapOf(
+                        "type" to "income",
+                        "category" to "জরিমানা আদায়",
+                        "title" to "Late Payment Fine – $fineAmt BDT",
+                        "amount" to fineAmt,
+                        "dateMillis" to nowMs,
+                        "submittedAtMillis" to submittedMs,
+                        "paymentKind" to "late_fine",
+                        "isReturnable" to false,
+                        "returnedAmount" to 0L,
+                        "archived" to false,
+                        "createdBy" to adminUid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {

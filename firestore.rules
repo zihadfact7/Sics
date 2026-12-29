@@ -197,7 +197,10 @@ service cloud.firestore {
              (!('memberId' in data) || (data.memberId is string && data.memberId.size() <= 128)) &&
              (!('memberName' in data) || (data.memberName is string && data.memberName.size() <= 80)) &&
              (!('memberEmail' in data) || (data.memberEmail is string && data.memberEmail.size() <= 128)) &&
-             (!('paymentKind' in data) || (data.paymentKind in ['monthly', 'advance', 'loan', 'loan_return', 'general', 'investment'])) &&
+             (!('paymentKind' in data) || (data.paymentKind in ['monthly', 'advance', 'loan', 'loan_return', 'general', 'investment', 'late_fine'])) &&
+             (!('paymentMethod' in data) || (data.paymentMethod in ['', 'hand_cash', 'bank', 'bkash', 'nagad'])) &&
+             (!('receivedBy' in data) || (data.receivedBy is string && data.receivedBy.size() <= 80)) &&
+             (!('proofBase64' in data) || (data.proofBase64 is string && data.proofBase64.size() <= 280000)) &&
              (!('investmentId' in data) || (data.investmentId is string && data.investmentId.size() <= 128)) &&
              (!('isReturnable' in data) || data.isReturnable is bool) &&
              (!('returnedAmount' in data) || (data.returnedAmount is int && data.returnedAmount >= 0 && data.returnedAmount <= 1000000000)) &&
@@ -235,6 +238,12 @@ service cloud.firestore {
              (!('logoBase64' in data) || (data.logoBase64 is string && data.logoBase64.size() <= 300000)) &&
              (!('openingDeposit' in data) || (data.openingDeposit is int && data.openingDeposit >= 0 && data.openingDeposit <= 1000000000)) &&
              (!('openingExpense' in data) || (data.openingExpense is int && data.openingExpense >= 0 && data.openingExpense <= 1000000000)) &&
+             (!('monthlySnapshotKey' in data) || (data.monthlySnapshotKey is string && data.monthlySnapshotKey.size() <= 7)) &&
+             (!('monthlySnapshotDay' in data) || (data.monthlySnapshotDay is int && data.monthlySnapshotDay >= 0 && data.monthlySnapshotDay <= 31)) &&
+             (!('monthlySnapshotCollected' in data) || (data.monthlySnapshotCollected is int && data.monthlySnapshotCollected >= 0 && data.monthlySnapshotCollected <= 1000000000)) &&
+             (!('monthlySnapshotDue' in data) || (data.monthlySnapshotDue is int && data.monthlySnapshotDue >= 0 && data.monthlySnapshotDue <= 1000000000)) &&
+             (!('monthlySnapshotExpense' in data) || (data.monthlySnapshotExpense is int && data.monthlySnapshotExpense >= 0 && data.monthlySnapshotExpense <= 1000000000)) &&
+             (!('monthlySnapshotTxCount' in data) || (data.monthlySnapshotTxCount is int && data.monthlySnapshotTxCount >= 0 && data.monthlySnapshotTxCount <= 1000000)) &&
              data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
              isValidPastOrNowTimestamp(data.updatedAt);
     }
@@ -254,6 +263,7 @@ service cloud.firestore {
              data.designation is string && data.designation.size() >= 1 && data.designation.size() <= 60 &&
              data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30 &&
              (!('whatsappPhone' in data) || (data.whatsappPhone is string && data.whatsappPhone.size() <= 30)) &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 140000)) &&
              data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 10000 &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
              isValidPastOrNowTimestamp(data.createdAt) &&
@@ -288,6 +298,7 @@ service cloud.firestore {
              data.transactionId is string && data.transactionId.size() >= 2 && data.transactionId.size() <= 80 &&
              (!('senderNumber' in data) || (data.senderNumber is string && data.senderNumber.size() <= 40)) &&
              (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             (!('screenshotBase64' in data) || (data.screenshotBase64 is string && data.screenshotBase64.size() <= 300000)) &&
              (!('submittedAtMillis' in data) || (data.submittedAtMillis is int && data.submittedAtMillis > 0)) &&
              (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected') &&
              (!('rejectReason' in data) || (data.rejectReason is string && data.rejectReason.size() <= 240)) &&
@@ -561,7 +572,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
                        isValidId(transactionId) &&
                        incoming().keys().hasAll(['type', 'category', 'title', 'amount', 'dateMillis', 'createdBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['type', 'category', 'title', 'amount', 'fineAmount', 'dateMillis', 'submittedAtMillis', 'memberId', 'memberName', 'memberEmail', 'paymentKind', 'investmentId', 'isReturnable', 'returnedAmount', 'archived', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['type', 'category', 'title', 'amount', 'fineAmount', 'dateMillis', 'submittedAtMillis', 'memberId', 'memberName', 'memberEmail', 'paymentKind', 'paymentMethod', 'receivedBy', 'proofBase64', 'investmentId', 'isReturnable', 'returnedAmount', 'archived', 'createdBy', 'createdAt', 'updatedAt']) &&
                        incoming().createdBy == request.auth.uid &&
                        isValidTransaction(incoming());
       allow update: if isAdmin() &&
@@ -569,7 +580,7 @@ service cloud.firestore {
                        isValidTransaction(incoming()) &&
                        incoming().createdBy == existing().createdBy &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['type', 'category', 'title', 'amount', 'fineAmount', 'dateMillis', 'submittedAtMillis', 'memberId', 'memberName', 'memberEmail', 'paymentKind', 'investmentId', 'isReturnable', 'returnedAmount', 'archived', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['type', 'category', 'title', 'amount', 'fineAmount', 'dateMillis', 'submittedAtMillis', 'memberId', 'memberName', 'memberEmail', 'paymentKind', 'paymentMethod', 'receivedBy', 'proofBase64', 'investmentId', 'isReturnable', 'returnedAmount', 'archived', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(transactionId);
     }
 
@@ -617,14 +628,14 @@ service cloud.firestore {
       allow create: if isAdmin() &&
                        docId == 'society' &&
                        incoming().keys().hasAll(['societyName', 'updatedBy', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['societyName', 'tagline', 'address', 'logoBase64', 'openingDeposit', 'openingExpense', 'updatedBy', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['societyName', 'tagline', 'address', 'logoBase64', 'openingDeposit', 'openingExpense', 'monthlySnapshotKey', 'monthlySnapshotDay', 'monthlySnapshotCollected', 'monthlySnapshotDue', 'monthlySnapshotExpense', 'monthlySnapshotTxCount', 'updatedBy', 'updatedAt']) &&
                        incoming().updatedBy == request.auth.uid &&
                        isValidSocietySettings(incoming());
       allow update: if isAdmin() &&
                        docId == 'society' &&
                        isValidSocietySettings(incoming()) &&
                        incoming().updatedBy == request.auth.uid &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['societyName', 'tagline', 'address', 'logoBase64', 'openingDeposit', 'openingExpense', 'updatedBy', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['societyName', 'tagline', 'address', 'logoBase64', 'openingDeposit', 'openingExpense', 'monthlySnapshotKey', 'monthlySnapshotDay', 'monthlySnapshotCollected', 'monthlySnapshotDue', 'monthlySnapshotExpense', 'monthlySnapshotTxCount', 'updatedBy', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -654,7 +665,7 @@ service cloud.firestore {
       allow create: if isAdmin() &&
                        isValidId(contactId) &&
                        incoming().keys().hasAll(['name', 'designation', 'phone', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['name', 'designation', 'phone', 'whatsappPhone', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'designation', 'phone', 'whatsappPhone', 'photoBase64', 'orderIndex', 'createdBy', 'createdAt', 'updatedAt']) &&
                        incoming().createdBy == request.auth.uid &&
                        isValidContact(incoming());
       allow update: if isAdmin() &&
@@ -662,7 +673,7 @@ service cloud.firestore {
                        isValidContact(incoming()) &&
                        incoming().createdBy == existing().createdBy &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'designation', 'phone', 'whatsappPhone', 'orderIndex', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'designation', 'phone', 'whatsappPhone', 'photoBase64', 'orderIndex', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(contactId);
     }
 
@@ -696,7 +707,7 @@ service cloud.firestore {
                        isValidId(submissionId) &&
                        (isAdmin() || isSocietyMember()) &&
                        incoming().keys().hasAll(['memberName', 'submittedByUid', 'methodLabel', 'amount', 'transactionId', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['memberId', 'memberCode', 'memberName', 'memberEmail', 'submittedByUid', 'methodId', 'methodLabel', 'paymentKind', 'amount', 'fineAmount', 'transactionId', 'senderNumber', 'note', 'submittedAtMillis', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberId', 'memberCode', 'memberName', 'memberEmail', 'submittedByUid', 'methodId', 'methodLabel', 'paymentKind', 'amount', 'fineAmount', 'transactionId', 'senderNumber', 'note', 'screenshotBase64', 'submittedAtMillis', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().submittedByUid == request.auth.uid &&
                        incoming().status == 'pending' &&
                        isValidPaymentSubmission(incoming());

@@ -11,10 +11,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,8 +29,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,6 +68,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.FundSummary
 import com.example.data.formatDigits
 import com.example.data.formatLocalizedMonthYear
@@ -87,6 +93,7 @@ private val FundGreenAccent = HeroMintMuted
 private val FundCoralAccent = HeroRoseMuted
 private val FundAmberAccent = HeroAmberMuted
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FundManagementDashboardCard(
     summary: FundSummary,
@@ -134,25 +141,27 @@ fun FundManagementDashboardCard(
     )
     val collectionPct = if (monthlyTotal > 0L) (collectedRatioTarget * 100f).roundToInt() else 100
 
+    val heroBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(HeroObsidianStart, HeroObsidianMid, HeroObsidianEnd)
+        )
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("fund_management_dashboard_card"),
         shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 1.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)),
+        shadowElevation = 0.dp
     ) {
         Column {
             // Section A: Overall Financial Summary (Refined obsidian-teal header + animated Donut chart)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(HeroObsidianStart, HeroObsidianMid, HeroObsidianEnd)
-                        )
-                    )
+                    .background(heroBrush)
                     .padding(horizontal = 18.dp, vertical = 18.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -176,6 +185,7 @@ fun FundManagementDashboardCard(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Surface(
                             shape = RoundedCornerShape(50.dp),
                             color = Color.White.copy(alpha = 0.14f)
@@ -184,6 +194,7 @@ fun FundManagementDashboardCard(
                                 text = monthLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
@@ -208,13 +219,20 @@ fun FundManagementDashboardCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val balanceText = formatMoney(animatedBalance, lang)
+                            val balanceFontSize = when {
+                                balanceText.length >= 13 -> 22.sp
+                                balanceText.length >= 10 -> 26.sp
+                                else -> 30.sp
+                            }
                             Text(
-                                text = formatMoney(animatedBalance, lang),
-                                style = MaterialTheme.typography.displaySmall.numeric(),
+                                text = balanceText,
+                                style = MaterialTheme.typography.displaySmall.numeric().copy(
+                                    fontSize = balanceFontSize,
+                                    lineHeight = (balanceFontSize.value + 6f).sp
+                                ),
                                 color = if (summary.currentBalance >= 0L) Color.White else HeroRoseMuted,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.ExtraBold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             val txCount = formatDigits((summary.incomeCount + summary.expenseCount).toString(), lang)
@@ -224,7 +242,10 @@ fun FundManagementDashboardCard(
                                 color = Color.White.copy(alpha = 0.78f)
                             )
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 MiniLegendDot(
                                     color = FundGreenAccent,
                                     label = s.currentFundBalance
@@ -236,21 +257,34 @@ fun FundManagementDashboardCard(
                             }
                         }
 
+                        Spacer(modifier = Modifier.width(10.dp))
+
                         // Animated Donut Ring Chart
                         Box(
-                            modifier = Modifier.size(104.dp),
+                            modifier = Modifier.size(100.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             val remainPct = if (overallBase > 0L) (remainingRatioTarget * 100f).roundToInt() else 0
-                            Canvas(modifier = Modifier.size(96.dp)) {
-                                val strokeWidth = 13.dp.toPx()
-                                val inset = strokeWidth / 2f
-                                val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                            Canvas(modifier = Modifier.size(100.dp)) {
+                                val strokeWidth = 12.dp.toPx()
+                                val inset = strokeWidth / 2f + 2.dp.toPx()
+                                val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
                                 val topLeft = Offset(inset, inset)
+
+                                // Subtle inner halo ring for financial chart depth
+                                drawArc(
+                                    color = HeroChampagne.copy(alpha = 0.14f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    topLeft = Offset(inset + 8.dp.toPx(), inset + 8.dp.toPx()),
+                                    size = Size(arcSize.width - 16.dp.toPx(), arcSize.height - 16.dp.toPx()),
+                                    style = Stroke(width = 1.dp.toPx())
+                                )
 
                                 // Base track
                                 drawArc(
-                                    color = Color.White.copy(alpha = 0.14f),
+                                    color = Color.White.copy(alpha = 0.13f),
                                     startAngle = 0f,
                                     sweepAngle = 360f,
                                     useCenter = false,
@@ -258,16 +292,17 @@ fun FundManagementDashboardCard(
                                     size = arcSize,
                                     style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                                 )
+                                val gapDeg = if (animatedRemaining > 0.02f && animatedExpense > 0.02f) 4f else 0f
                                 // Remaining Fund arc (Mint)
                                 if (animatedRemaining > 0f) {
                                     drawArc(
                                         color = FundGreenAccent,
                                         startAngle = -90f,
-                                        sweepAngle = 360f * animatedRemaining,
+                                        sweepAngle = (360f * animatedRemaining - gapDeg).coerceAtLeast(1f),
                                         useCenter = false,
                                         topLeft = topLeft,
                                         size = arcSize,
-                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                                     )
                                 }
                                 // Project Expense arc (Coral)
@@ -275,11 +310,11 @@ fun FundManagementDashboardCard(
                                     drawArc(
                                         color = FundCoralAccent,
                                         startAngle = -90f + 360f * animatedRemaining,
-                                        sweepAngle = 360f * animatedExpense,
+                                        sweepAngle = (360f * animatedExpense - gapDeg).coerceAtLeast(1f),
                                         useCenter = false,
                                         topLeft = topLeft,
                                         size = arcSize,
-                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                                     )
                                 }
                             }
@@ -299,33 +334,75 @@ fun FundManagementDashboardCard(
                         }
                     }
 
-                    // 3 Overall Summary Metric Tiles
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OverallMetricTile(
-                            label = s.totalDepositedOverall,
-                            amount = formatMoney(summary.totalIncome, lang),
-                            accent = FundGreenAccent,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OverallMetricTile(
-                            label = s.projectExpenseOverall,
-                            amount = formatMoney(summary.totalExpense, lang),
-                            accent = FundCoralAccent,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OverallMetricTile(
-                            label = s.currentInvestmentsTitle,
-                            amount = formatMoney(summary.totalInvestment, lang),
-                            accent = HeroChampagne,
-                            highlighted = true,
-                            onClick = onOpenInvestmentsClick,
+                    // Overall Summary Metrics — spacious 2-col row + full-width Investments bar (ZERO clipped text!)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OverallMetricTile(
+                                label = s.totalDepositedOverall,
+                                amount = formatMoney(summary.totalIncome, lang),
+                                accent = FundGreenAccent,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OverallMetricTile(
+                                label = s.projectExpenseOverall,
+                                amount = formatMoney(summary.totalExpense, lang),
+                                accent = FundCoralAccent,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("home_investments_tile")
-                        )
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GoldSecondary.copy(alpha = 0.22f))
+                                .border(
+                                    width = 1.dp,
+                                    color = HeroChampagne.copy(alpha = 0.58f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable(onClick = onOpenInvestmentsClick)
+                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                .testTag("home_investments_tile"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(HeroChampagne.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TrendingUp,
+                                    contentDescription = null,
+                                    tint = HeroChampagne,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Text(
+                                text = s.currentInvestmentsTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = formatMoney(summary.totalInvestment, lang),
+                                style = MaterialTheme.typography.titleMedium.numeric(),
+                                color = HeroChampagne,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = HeroChampagne.copy(alpha = 0.9f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -346,8 +423,10 @@ fun FundManagementDashboardCard(
                         text = s.monthlySummaryTitle,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Surface(
                         shape = RoundedCornerShape(50.dp),
                         color = if (summary.thisMonthDue == 0L && summary.thisMonthCollected > 0L) {
@@ -361,6 +440,7 @@ fun FundManagementDashboardCard(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
@@ -483,9 +563,7 @@ private fun MiniLegendDot(color: Color, label: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.85f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = Color.White.copy(alpha = 0.88f)
         )
     }
 }
@@ -504,39 +582,35 @@ private fun OverallMetricTile(
             .clip(RoundedCornerShape(14.dp))
             .background(
                 if (highlighted) GoldSecondary.copy(alpha = 0.24f)
-                else Color.White.copy(alpha = 0.1f)
+                else Color.White.copy(alpha = 0.11f)
             )
             .border(
                 width = 1.dp,
-                color = if (highlighted) HeroChampagne.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
+                color = if (highlighted) HeroChampagne.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(14.dp)
             )
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(accent)
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.84f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp),
+                color = Color.White.copy(alpha = 0.88f)
             )
         }
         Text(
             text = amount,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.titleMedium.numeric(),
             color = Color.White,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            fontWeight = FontWeight.Bold
         )
     }
 }
@@ -555,7 +629,7 @@ private fun MonthlyMetricCard(
             .clip(RoundedCornerShape(16.dp))
             .background(containerColor)
             .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(
@@ -566,19 +640,15 @@ private fun MonthlyMetricCard(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.labelSmall.copy(lineHeight = 14.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Text(
             text = amount,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.numeric(),
             color = valueColor,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            fontWeight = FontWeight.Bold
         )
     }
 }
@@ -593,7 +663,7 @@ private fun FundActionChip(
 ) {
     Surface(
         modifier = modifier
-            .height(56.dp)
+            .heightIn(min = 66.dp)
             .pressBounce()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
@@ -601,7 +671,7 @@ private fun FundActionChip(
         border = BorderStroke(1.2.dp, tint.copy(alpha = 0.36f))
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -611,15 +681,13 @@ private fun FundActionChip(
                 tint = tint,
                 modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
                 color = tint,
                 fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
         }
     }

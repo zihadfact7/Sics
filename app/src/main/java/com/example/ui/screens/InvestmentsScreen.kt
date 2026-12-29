@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -54,12 +55,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +81,12 @@ import com.example.data.InvestmentTypes
 import com.example.data.LedgerTransaction
 import com.example.data.decodeBase64ToBitmap
 import com.example.data.encodeImageUriToBase64
+import com.example.ui.components.PreSubmitImagePreviewDialog
+import com.example.ui.components.ProfileImageCropDialog
+import com.example.ui.components.decodeSampledBitmapFromUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.data.formatLocalizedDate
 import com.example.data.formatMoney
 import com.example.ui.i18n.AppLanguage
@@ -474,25 +483,44 @@ private fun InvestmentEditorSheet(
     var extraB64 by remember(existing) { mutableStateOf(existing?.extraDocBase64 ?: "") }
     var extraName by remember(existing) { mutableStateOf(existing?.extraDocName ?: "") }
 
+    val scope = rememberCoroutineScope()
+    val isEn = s.language == AppLanguage.EN
+    var pendingAgrB64 by remember { mutableStateOf<String?>(null) }
+    var pendingExtraB64 by remember { mutableStateOf<String?>(null) }
+    var pendingOwnerBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var inspectDoc by remember { mutableStateOf<Pair<String, String>?>(null) }
+
     val agrPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            encodeImageUriToBase64(context, uri, 960, 260_000, 360_000).onSuccess {
-                agrB64 = it; agrName = "agreement_${System.currentTimeMillis()}.jpg"
-            }.onFailure { Toast.makeText(context, it.localizedMessage, Toast.LENGTH_SHORT).show() }
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    encodeImageUriToBase64(context, uri, 960, 260_000, 360_000)
+                }
+                res.onSuccess { pendingAgrB64 = it }
+                    .onFailure { Toast.makeText(context, it.localizedMessage, Toast.LENGTH_SHORT).show() }
+            }
         }
     }
     val ownerPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            encodeImageUriToBase64(context, uri, 360, 120_000, 180_000).onSuccess {
-                ownerB64 = it
-            }.onFailure { Toast.makeText(context, it.localizedMessage, Toast.LENGTH_SHORT).show() }
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    decodeSampledBitmapFromUri(context, uri, maxDim = 1024)
+                }
+                res.onSuccess { pendingOwnerBitmap = it }
+                    .onFailure { Toast.makeText(context, it.localizedMessage, Toast.LENGTH_SHORT).show() }
+            }
         }
     }
     val extraPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            encodeImageUriToBase64(context, uri, 960, 240_000, 340_000).onSuccess {
-                extraB64 = it; extraName = "doc_${System.currentTimeMillis()}.jpg"
-            }.onFailure { Toast.makeText(context, it.localizedMessage, Toast.LENGTH_SHORT).show() }
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    encodeImageUriToBase64(context, uri, 960, 240_000, 340_000)
+                }
+                res.onSuccess { pendingExtraB64 = it }
+                    .onFailure { Toast.makeText(context, it.localizedMessage, Toast.LENGTH_SHORT).show() }
+            }
         }
     }
 
@@ -581,6 +609,29 @@ private fun InvestmentEditorSheet(
                 }
             }
 
+            if (agrB64.isNotBlank() || ownerB64.isNotBlank() || extraB64.isNotBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (agrB64.isNotBlank()) {
+                        TextButton(
+                            onClick = { inspectDoc = agrB64 to (if (isEn) "Agreement Document" else "চুক্তিপত্র") },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (isEn) "Preview Agr." else "চুক্তি দেখুন", maxLines = 1) }
+                    }
+                    if (ownerB64.isNotBlank()) {
+                        TextButton(
+                            onClick = { inspectDoc = ownerB64 to (if (isEn) "Owner Photo" else "মালিকের ছবি") },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (isEn) "Preview Photo" else "ছবি দেখুন", maxLines = 1) }
+                    }
+                    if (extraB64.isNotBlank()) {
+                        TextButton(
+                            onClick = { inspectDoc = extraB64 to (if (isEn) "Extra Document" else "অতিরিক্ত দলিল") },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (isEn) "Preview Doc" else "দলিল দেখুন", maxLines = 1) }
+                    }
+                }
+            }
+
             Button(
                 enabled = !isBusy && title.isNotBlank() && (amount.toLongOrNull() ?: 0L) > 0L,
                 onClick = {
@@ -597,5 +648,68 @@ private fun InvestmentEditorSheet(
             }
             Spacer(Modifier.height(20.dp))
         }
+    }
+
+    pendingAgrB64?.let { b64 ->
+        PreSubmitImagePreviewDialog(
+            imageBase64 = b64,
+            title = if (isEn) "Verify Agreement" else "চুক্তিপত্র যাচাই করুন",
+            isEn = isEn,
+            confirmLabel = if (isEn) "Attach" else "যুক্ত করুন",
+            onChangeImage = {
+                pendingAgrB64 = null
+                agrPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onConfirm = {
+                agrB64 = b64
+                agrName = "agreement_${System.currentTimeMillis()}.jpg"
+                pendingAgrB64 = null
+            },
+            onDismiss = { pendingAgrB64 = null }
+        )
+    }
+
+    pendingExtraB64?.let { b64 ->
+        PreSubmitImagePreviewDialog(
+            imageBase64 = b64,
+            title = if (isEn) "Verify Document" else "দলিল যাচাই করুন",
+            isEn = isEn,
+            confirmLabel = if (isEn) "Attach" else "যুক্ত করুন",
+            onChangeImage = {
+                pendingExtraB64 = null
+                extraPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onConfirm = {
+                extraB64 = b64
+                extraName = "doc_${System.currentTimeMillis()}.jpg"
+                pendingExtraB64 = null
+            },
+            onDismiss = { pendingExtraB64 = null }
+        )
+    }
+
+    pendingOwnerBitmap?.let { bmp ->
+        ProfileImageCropDialog(
+            sourceBitmap = bmp,
+            isEn = isEn,
+            outputSizePx = 300,
+            maxBytes = 120_000,
+            maxBase64Len = 180_000,
+            onDismiss = { pendingOwnerBitmap = null },
+            onCropped = { encoded ->
+                ownerB64 = encoded
+                pendingOwnerBitmap = null
+            }
+        )
+    }
+
+    inspectDoc?.let { (b64, docTitle) ->
+        PreSubmitImagePreviewDialog(
+            imageBase64 = b64,
+            title = docTitle,
+            isEn = isEn,
+            confirmLabel = null,
+            onDismiss = { inspectDoc = null }
+        )
     }
 }

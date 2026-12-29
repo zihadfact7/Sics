@@ -12,6 +12,7 @@ import com.example.data.LedgerTransaction
 import com.example.data.LoginRequest
 import com.example.data.Member
 import com.example.data.MemberPaymentSummary
+import com.example.data.MonthlyPaymentStatus
 import com.example.data.ParsedBackup
 import com.example.data.PaymentMethod
 import com.example.data.PaymentSubmission
@@ -26,7 +27,11 @@ import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.data.calculateMemberPaymentSummary
 import com.example.data.findFirestoreError
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -68,6 +73,39 @@ sealed class UndoAction(val labelBn: String, val labelEn: String) {
         UndoAction("প্রস্তাবটি মুছে ফেলা হয়েছে", "Proposal archived")
 }
 
+/**
+ * Persists per-UID unlocked login sessions across app restarts so users
+ * are NOT asked for their password again until they explicitly log out.
+ */
+class SessionPreferences(context: android.content.Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+
+    fun isUnlocked(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        val set = prefs.getStringSet(KEY_UNLOCKED_UIDS, emptySet()).orEmpty()
+        return uid in set
+    }
+
+    fun markUnlocked(uid: String) {
+        if (uid.isBlank()) return
+        val updated = prefs.getStringSet(KEY_UNLOCKED_UIDS, emptySet()).orEmpty().toMutableSet()
+        updated.add(uid)
+        prefs.edit().putStringSet(KEY_UNLOCKED_UIDS, updated).apply()
+    }
+
+    fun clearUnlocked(uid: String) {
+        if (uid.isBlank()) return
+        val updated = prefs.getStringSet(KEY_UNLOCKED_UIDS, emptySet()).orEmpty().toMutableSet()
+        updated.remove(uid)
+        prefs.edit().putStringSet(KEY_UNLOCKED_UIDS, updated).apply()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "sics_session_prefs"
+        private const val KEY_UNLOCKED_UIDS = "unlocked_uids"
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class SomitiViewModel(
     private val repository: SomitiRepository,
@@ -75,11 +113,12 @@ class SomitiViewModel(
     val currentUserEmail: String,
     val currentUserEmailVerified: Boolean,
     val currentUserDisplayName: String,
-    private val extensionsRepository: SomitiExtensionsRepository? = null
+    private val extensionsRepository: SomitiExtensionsRepository? = null,
+    private val sessionPreferences: SessionPreferences? = null
 ) : ViewModel() {
 
     private val _isAdmin = MutableStateFlow<Boolean?>(null)
-    private val _passwordUnlocked = MutableStateFlow(false)
+    private val _passwordUnlocked = MutableStateFlow(sessionPreferences?.isUnlocked(currentUserId) == true)
 
     private val _isRefreshingRole = MutableStateFlow(false)
     val isRefreshingRole: StateFlow<Boolean> = _isRefreshingRole.asStateFlow()
@@ -314,20 +353,40 @@ class SomitiViewModel(
         initialValue = null
     )
 
+    // --- New Extension Streams: Public Members (moved before fundSummary so Member & Admin match 100%) ---
+    val publicMembersState: StateFlow<List<PublicMemberProfile>> = userRole
+        .flatMapLatest { role ->
+            val ext = extensionsRepository
+            if (ext != null && (role == UserRole.ADMIN || role == UserRole.MEMBER)) {
+                ext.observePublicMembers()
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList()
+        )
+
     val fundSummary: StateFlow<FundSummary> = combine(
         settingsState,
         transactionsState,
         membersState,
-        memberPaymentSummaries,
-        userRole
-    ) { settings, tState, mState, summaries, role ->
+        publicMembersState,
+        combine(memberPaymentSummaries, userRole) { summaries, role -> summaries to role }
+    ) { settings, tState, mState, publicMembers, (summaries, role) ->
         val transactions = if (tState is UiState.Success) tState.data else emptyList()
         val members = if (mState is UiState.Success) mState.data else emptyList()
 
-        val nowCal = Calendar.getInstance()
+        val bdTz = TimeZone.getTimeZone("Asia/Dhaka")
+        val nowMillis = System.currentTimeMillis()
+        val nowCal = Calendar.getInstance(bdTz).apply { timeInMillis = nowMillis }
         val curYear = nowCal.get(Calendar.YEAR)
         val curMonth = nowCal.get(Calendar.MONTH)
-        val txCal = Calendar.getInstance()
+        val curDay = nowCal.get(Calendar.DAY_OF_MONTH).toLong()
+        val curMonthKey = SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = bdTz }.format(Date(nowMillis))
+        val txCal = Calendar.getInstance(bdTz)
 
         var txIncome = 0L
         var txExpense = 0L
@@ -336,22 +395,24 @@ class SomitiViewModel(
         var loansReturned = 0L
         var incomeCount = 0
         var expenseCount = 0
-        var thisMonthCollected = 0L
-        var thisMonthExpense = 0L
+        var computedMonthCollected = 0L
+        var computedMonthExpense = 0L
+        var activeTxCount = 0
 
         transactions.forEach { tx ->
             if (tx.archived) return@forEach
+            activeTxCount++
             txCal.timeInMillis = tx.dateMillis
             val inCurrentMonth = txCal.get(Calendar.YEAR) == curYear &&
                 txCal.get(Calendar.MONTH) == curMonth
             if (tx.incomeType) {
-                txIncome += tx.amount
+                txIncome += tx.amount // Full fine IS society fund income!
                 incomeCount++
                 if (tx.paymentKind == "loan") {
                     loansGiven += tx.amount
                     loansReturned += tx.returnedAmount
-                } else if (inCurrentMonth) {
-                    thisMonthCollected += tx.amount
+                } else if (inCurrentMonth && !tx.lateFineType) {
+                    computedMonthCollected += tx.savingsOnlyAmount
                 }
             } else {
                 txExpense += tx.amount
@@ -359,7 +420,7 @@ class SomitiViewModel(
                 if (tx.paymentKind == "investment") {
                     txInvestment += tx.amount
                 }
-                if (inCurrentMonth) thisMonthExpense += tx.amount
+                if (inCurrentMonth) computedMonthExpense += tx.amount
             }
         }
 
@@ -368,9 +429,55 @@ class SomitiViewModel(
         val totalIncome = openingDeposit + txIncome
         val totalExpense = openingExpense + txExpense
 
-        // Society-wide monthly due is visible on Home for BOTH Admin and Members (#23A!)
-        val societyMonthlyDue = members.filter { it.activeStatus }
-            .sumOf { summaries[it.id]?.totalRemainingDue ?: 0L }
+        // Check if Admin's published monthly snapshot matches the current Asia/Dhaka date & live tx count
+        val isMemberSnapshotFresh = role == UserRole.MEMBER &&
+            settings.monthlySnapshotKey == curMonthKey &&
+            settings.monthlySnapshotDay == curDay &&
+            settings.monthlySnapshotTxCount == activeTxCount.toLong()
+
+        val thisMonthCollected = if (isMemberSnapshotFresh) {
+            settings.monthlySnapshotCollected
+        } else {
+            computedMonthCollected
+        }
+        val thisMonthExpense = if (isMemberSnapshotFresh) {
+            settings.monthlySnapshotExpense
+        } else {
+            computedMonthExpense
+        }
+
+        // Society-wide monthly due MUST match identically on BOTH Admin and Member Home!
+        val societyMonthlyDue = when {
+            isMemberSnapshotFresh -> settings.monthlySnapshotDue
+            role == UserRole.ADMIN -> {
+                members.filter { it.activeStatus && !it.archived }
+                    .sumOf {
+                        summaries[it.id]?.totalRemainingDue
+                            ?: calculateMemberPaymentSummary(it, transactions, nowMillis).totalRemainingDue
+                    }
+            }
+            publicMembers.isNotEmpty() -> {
+                val ownById = members.associateBy { it.id }
+                publicMembers.filter { it.status == "active" && !it.archived }
+                    .sumOf { pm ->
+                        val resolvedId = pm.memberId.ifBlank { pm.id }
+                        val sourceMember = ownById[resolvedId] ?: Member(
+                            id = resolvedId,
+                            memberCode = pm.memberCode,
+                            fullName = pm.fullName,
+                            shareCount = pm.shareCount,
+                            monthlyTarget = pm.monthlyTarget,
+                            status = pm.status,
+                            archived = pm.archived
+                        )
+                        calculateMemberPaymentSummary(sourceMember, transactions, nowMillis).totalRemainingDue
+                    }
+            }
+            else -> {
+                members.filter { it.activeStatus && !it.archived }
+                    .sumOf { summaries[it.id]?.totalRemainingDue ?: 0L }
+            }
+        }
 
         FundSummary(
             totalIncome = totalIncome,
@@ -379,7 +486,7 @@ class SomitiViewModel(
             currentBalance = totalIncome - totalExpense,
             incomeCount = incomeCount,
             expenseCount = expenseCount,
-            totalTransactionsCount = transactions.count { !it.archived },
+            totalTransactionsCount = activeTxCount,
             openingDeposit = openingDeposit,
             openingExpense = openingExpense,
             txIncome = txIncome,
@@ -395,22 +502,6 @@ class SomitiViewModel(
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
         initialValue = FundSummary()
     )
-
-    // --- New Extension Streams: Public Members, Investments, Proposed Investments, Rankings, Loans ---
-    val publicMembersState: StateFlow<List<PublicMemberProfile>> = userRole
-        .flatMapLatest { role ->
-            val ext = extensionsRepository
-            if (ext != null && (role == UserRole.ADMIN || role == UserRole.MEMBER)) {
-                ext.observePublicMembers()
-            } else {
-                flowOf(emptyList())
-            }
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-            initialValue = emptyList()
-        )
 
     val investmentsState: StateFlow<List<Investment>> = userRole
         .flatMapLatest { role ->
@@ -479,15 +570,192 @@ class SomitiViewModel(
             initialValue = emptyList()
         )
 
-    // Auto-sync sanitized public member directory whenever Admin loads/updates members
+    // Society-wide active & overdue member counts shared identically across Admin & Member Home
+    val societyMemberCounts: StateFlow<Pair<Int, Int>> = combine(
+        userRole,
+        membersState,
+        publicMembersState,
+        transactionsState,
+        memberPaymentSummaries
+    ) { role, mState, publicMembers, tState, summaries ->
+        val transactions = if (tState is UiState.Success) tState.data else emptyList()
+        val nowMillis = System.currentTimeMillis()
+        when {
+            role == UserRole.ADMIN && mState is UiState.Success -> {
+                val activeMembers = mState.data.filter { it.activeStatus && !it.archived }
+                val overdue = activeMembers.count { m ->
+                    (summaries[m.id]?.status ?: calculateMemberPaymentSummary(m, transactions, nowMillis).status) ==
+                        MonthlyPaymentStatus.OVERDUE_FINE
+                }
+                activeMembers.size to overdue
+            }
+            publicMembers.isNotEmpty() -> {
+                val activePublic = publicMembers.filter { it.status == "active" && !it.archived }
+                val ownById = if (mState is UiState.Success) mState.data.associateBy { it.id } else emptyMap()
+                val overdue = activePublic.count { pm ->
+                    val resolvedId = pm.memberId.ifBlank { pm.id }
+                    val sourceMember = ownById[resolvedId] ?: Member(
+                        id = resolvedId,
+                        memberCode = pm.memberCode,
+                        fullName = pm.fullName,
+                        shareCount = pm.shareCount,
+                        monthlyTarget = pm.monthlyTarget,
+                        status = pm.status,
+                        archived = pm.archived
+                    )
+                    calculateMemberPaymentSummary(sourceMember, transactions, nowMillis).status ==
+                        MonthlyPaymentStatus.OVERDUE_FINE
+                }
+                activePublic.size to overdue
+            }
+            mState is UiState.Success -> {
+                val activeMembers = mState.data.filter { it.activeStatus && !it.archived }
+                val overdue = activeMembers.count { m ->
+                    (summaries[m.id]?.status ?: calculateMemberPaymentSummary(m, transactions, nowMillis).status) ==
+                        MonthlyPaymentStatus.OVERDUE_FINE
+                }
+                activeMembers.size to overdue
+            }
+            else -> 0 to 0
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = 0 to 0
+    )
+
+    // Auto-sync sanitized public member directory incrementally so editing 1 member never re-uploads all photos
     private val _publicSyncInit = run {
+        val lastSyncedSignatures = mutableMapOf<String, String>()
+        var lastSyncedIdSet: Set<String>? = null
         viewModelScope.launch {
-            combine(userRole, membersState) { role, mState -> role to mState }
-                .collect { (role, mState) ->
-                    if (role == UserRole.ADMIN && mState is UiState.Success && mState.data.isNotEmpty()) {
-                        extensionsRepository?.syncPublicMemberProfiles(mState.data)
+            combine(userRole, membersState, publicMembersState) { role, mState, pubList ->
+                Triple(role, mState, pubList)
+            }.collect { (role, mState, pubList) ->
+                if (role == UserRole.ADMIN && mState is UiState.Success && mState.data.isNotEmpty()) {
+                    val activeMembers = mState.data.filter { it.id.isNotBlank() && it.fullName.trim().length >= 2 }
+                    val activeIds = activeMembers.map { it.id }.toSet()
+                    val pubLookup = pubList.associateBy { it.memberId.ifBlank { it.id } }
+
+                    fun sigOf(m: Member): String = buildString {
+                        append(m.memberCode.trim()).append('|')
+                        append(m.fullName.trim()).append('|')
+                        append(m.photoBase64.length).append(':').append(m.photoBase64.hashCode()).append('|')
+                        append(m.address.trim()).append('|')
+                        append(if (m.showPhonePublic) m.phone.trim() else "").append('|')
+                        append(m.designation.trim()).append('|')
+                        append(m.effectiveShareCount).append('|')
+                        append(m.effectiveMonthlyTarget).append('|')
+                        append(m.totalDeposited).append('|')
+                        append(m.status).append('|')
+                        append(m.archived)
+                    }
+
+                    fun pubSigOf(p: PublicMemberProfile): String = buildString {
+                        append(p.memberCode.trim()).append('|')
+                        append(p.fullName.trim()).append('|')
+                        append(p.photoBase64.length).append(':').append(p.photoBase64.hashCode()).append('|')
+                        append(p.address.trim()).append('|')
+                        append(p.publicPhone.trim()).append('|')
+                        append(p.designation.trim()).append('|')
+                        append(p.shareCount.coerceIn(1L, 500L)).append('|')
+                        append(p.monthlyTarget.coerceIn(0L, 10_000_000L)).append('|')
+                        append(p.totalDeposited.coerceIn(0L, 1_000_000_000L)).append('|')
+                        append(if (p.status == "inactive") "inactive" else "active").append('|')
+                        append(p.archived)
+                    }
+
+                    val changed = activeMembers.filter { m ->
+                        val sig = sigOf(m)
+                        val alreadySynced = lastSyncedSignatures[m.id] == sig
+                        val pubMatches = pubLookup[m.id]?.let { pubSigOf(it) == sig } ?: false
+                        !alreadySynced && !pubMatches
+                    }
+                    val needsOrphanCheck = lastSyncedIdSet == null || lastSyncedIdSet != activeIds
+
+                    if (changed.isNotEmpty() || needsOrphanCheck) {
+                        val res = extensionsRepository?.syncPublicMemberProfiles(
+                            members = changed,
+                            allActiveIds = activeIds,
+                            checkOrphans = needsOrphanCheck
+                        )
+                        if (res == null || res.isSuccess) {
+                            activeMembers.forEach { m -> lastSyncedSignatures[m.id] = sigOf(m) }
+                            lastSyncedIdSet = activeIds
+                        }
+                    } else {
+                        activeMembers.forEach { m -> lastSyncedSignatures[m.id] = sigOf(m) }
                     }
                 }
+            }
+        }
+        Unit
+    }
+
+    private data class MonthlySnapshotPayload(
+        val monthKey: String,
+        val dayOfMonth: Long,
+        val collected: Long,
+        val due: Long,
+        val expense: Long,
+        val txCount: Long,
+        val fallbackSocietyName: String
+    ) {
+        val signature: String
+            get() = "$monthKey|$dayOfMonth|$collected|$due|$expense|$txCount"
+    }
+
+    // Auto-sync non-PII monthly snapshot into /settings/society whenever Admin's live totals change
+    private val _monthlySnapshotSyncInit = run {
+        var lastSyncedKey: String? = null
+        viewModelScope.launch {
+            combine(
+                userRole,
+                membersState,
+                transactionsState,
+                settingsState,
+                fundSummary
+            ) { role, mState, tState, settings, summary ->
+                if (role == UserRole.ADMIN && mState is UiState.Success && tState is UiState.Success) {
+                    val bdTz = TimeZone.getTimeZone("Asia/Dhaka")
+                    val nowMillis = System.currentTimeMillis()
+                    val nowCal = Calendar.getInstance(bdTz).apply { timeInMillis = nowMillis }
+                    val monthKey = SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = bdTz }.format(Date(nowMillis))
+                    val day = nowCal.get(Calendar.DAY_OF_MONTH).toLong()
+                    val payload = MonthlySnapshotPayload(
+                        monthKey = monthKey,
+                        dayOfMonth = day,
+                        collected = summary.thisMonthCollected,
+                        due = summary.thisMonthDue,
+                        expense = summary.thisMonthExpense,
+                        txCount = summary.totalTransactionsCount.toLong(),
+                        fallbackSocietyName = settings.societyName.ifBlank { "SICS" }
+                    )
+                    val alreadyMatches = settings.monthlySnapshotKey == monthKey &&
+                        settings.monthlySnapshotDay == day &&
+                        settings.monthlySnapshotCollected == summary.thisMonthCollected &&
+                        settings.monthlySnapshotDue == summary.thisMonthDue &&
+                        settings.monthlySnapshotExpense == summary.thisMonthExpense &&
+                        settings.monthlySnapshotTxCount == summary.totalTransactionsCount.toLong()
+                    if (!alreadyMatches && payload.signature != lastSyncedKey) payload else null
+                } else null
+            }.collect { payload ->
+                if (payload != null) {
+                    lastSyncedKey = payload.signature
+                    val result = repository.updateMonthlySnapshot(
+                        monthKey = payload.monthKey,
+                        dayOfMonth = payload.dayOfMonth,
+                        collected = payload.collected,
+                        due = payload.due,
+                        expense = payload.expense,
+                        txCount = payload.txCount,
+                        fallbackSocietyName = payload.fallbackSocietyName
+                    )
+                    if (result.isFailure) {
+                        lastSyncedKey = null
+                    }
+                }
+            }
         }
         Unit
     }
@@ -786,6 +1054,7 @@ class SomitiViewModel(
             _isBusy.value = false
             result.onSuccess { ok ->
                 if (ok) {
+                    sessionPreferences?.markUnlocked(currentUserId)
                     _passwordUnlocked.value = true
                     onUnlocked()
                 } else {
@@ -821,6 +1090,8 @@ class SomitiViewModel(
     }
 
     suspend fun logLogout() {
+        sessionPreferences?.clearUnlocked(currentUserId)
+        _passwordUnlocked.value = false
         val gate = authGateState.value
         val memberId = ownMemberProfile.value?.id.orEmpty()
         val targetName = ownMemberProfile.value?.fullName
@@ -996,6 +1267,9 @@ class SomitiViewModel(
         fineAmount: Long = 0L,
         dateMillis: Long,
         linkedMember: Member?,
+        paymentMethod: String = "",
+        receivedBy: String = "",
+        proofBase64: String = "",
         onComplete: () -> Unit
     ) {
         viewModelScope.launch {
@@ -1008,7 +1282,10 @@ class SomitiViewModel(
                 amount = amount,
                 fineAmount = fineAmount,
                 dateMillis = dateMillis,
-                linkedMember = linkedMember
+                linkedMember = linkedMember,
+                paymentMethod = paymentMethod,
+                receivedBy = receivedBy,
+                proofBase64 = proofBase64
             )
             _isBusy.value = false
             result.onSuccess {
@@ -1216,11 +1493,12 @@ class SomitiViewModel(
         phone: String,
         whatsappPhone: String,
         orderIndex: Long,
+        photoBase64: String = "",
         onComplete: () -> Unit
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.saveContact(existing, name, designation, phone, whatsappPhone, orderIndex)
+            val result = repository.saveContact(existing, name, designation, phone, whatsappPhone, orderIndex, photoBase64)
             _isBusy.value = false
             result.onSuccess {
                 _events.tryEmit(if (existing == null) "নতুন যোগাযোগ যুক্ত হয়েছে।" else "যোগাযোগ আপডেট হয়েছে।")
@@ -1294,6 +1572,7 @@ class SomitiViewModel(
         transactionId: String,
         senderNumber: String,
         note: String,
+        screenshotBase64: String = "",
         onComplete: () -> Unit
     ) {
         viewModelScope.launch {
@@ -1310,7 +1589,8 @@ class SomitiViewModel(
                 fineAmount = fineAmount,
                 transactionId = transactionId,
                 senderNumber = senderNumber,
-                note = note
+                note = note,
+                screenshotBase64 = screenshotBase64
             )
             _isBusy.value = false
             result.onSuccess { (submissionId, submittedAtMillis) ->
@@ -1577,6 +1857,6 @@ class SomitiViewModel(
 
     private companion object {
         const val TAG = "SomitiVM"
-        const val STOP_TIMEOUT_MS = 5000L
+        const val STOP_TIMEOUT_MS = 15_000L
     }
 }

@@ -112,16 +112,22 @@ object NotificationHelper {
     }
 
     /**
-     * Caches current month payment state for the daily background AlarmManager check
-     * and immediately posts today's reminder/warning/fine notification if unpaid (once per day).
+     * Caches current month payment state for the 10:00 AM check.
+     * STRICT SCHEDULE:
+     * - Day 1 at 10:00 AM (once)
+     * - Days 13–15 at 10:00 AM (daily)
+     * - Stops immediately once paid; cancels any existing payment notification.
+     * - Zero unnecessary notifications on days 2–12 or after day 15.
      */
     fun checkAndNotifyPaymentStatus(
         context: Context,
         summary: MemberPaymentSummary,
-        language: AppLanguage
+        language: AppLanguage,
+        fromAlarm: Boolean = false
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val nowCal = Calendar.getInstance()
+        val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(nowCal.time)
         val monthKey = summary.monthKey
         val isPaid = summary.status == MonthlyPaymentStatus.PAID
 
@@ -131,41 +137,37 @@ object NotificationHelper {
             .putLong(KEY_PENDING_BASE_DUE, summary.baseMonthlyDue)
             .apply()
 
-        if (isPaid || summary.baseMonthlyDue <= 0L) return
+        if (isPaid || summary.baseMonthlyDue <= 0L) {
+            NotificationManagerCompat.from(context).cancel(NOTIF_ID_PAYMENT)
+            return
+        }
+
+        val day = nowCal.get(Calendar.DAY_OF_MONTH)
+        val hour = nowCal.get(Calendar.HOUR_OF_DAY)
+        val isScheduledDay = (day == 1) || (day in 13..15)
+        if (!isScheduledDay) return
+        if (!fromAlarm && hour < 10) return
 
         val lastDay = prefs.getString(KEY_LAST_PAYMENT_NOTIF_DAY, null)
         if (lastDay == todayKey) return
 
         val isEn = language == AppLanguage.EN
-        val (title, body) = when (summary.status) {
-            MonthlyPaymentStatus.DUE_OPEN -> {
-                if (isEn) {
-                    "Monthly Savings Due" to
-                        "Please pay ${formatMoney(summary.totalRemainingDue, language)} between the 1st and 15th to avoid a flat ৳ 100 late fine."
-                } else {
-                    "মাসিক সঞ্চয় পরিশোধ করুন" to
-                        "এ মাসের প্রদেয় ${formatMoney(summary.totalRemainingDue, language)}। ১–১৫ তারিখের মধ্যে পরিশোধ না করলে ১৬ তারিখ থেকে ১০০ টাকা জরিমানা যুক্ত হবে।"
-                }
+        val (title, body) = if (day == 1) {
+            if (isEn) {
+                "Monthly Savings Due" to
+                    "Due this month: ${formatMoney(summary.totalRemainingDue, language)}. Please pay by the 15th."
+            } else {
+                "মাসিক সঞ্চয়ের সময় শুরু" to
+                    "এ মাসের প্রদেয় ${formatMoney(summary.totalRemainingDue, language)}। ১৫ তারিখের মধ্যে পরিশোধ করুন।"
             }
-            MonthlyPaymentStatus.WARNING -> {
-                if (isEn) {
-                    "Payment Warning! Deadline Approaching" to
-                        "Your monthly savings (${formatMoney(summary.totalRemainingDue, language)}) is unpaid. Pay by the 15th to avoid a ৳ 100 fine."
-                } else {
-                    "সতর্কতা! সঞ্চয় পরিশোধের শেষ সময়" to
-                        "আপনার বকেয়া ${formatMoney(summary.totalRemainingDue, language)}। ১৫ তারিখের মধ্যে পরিশোধ না করলে ১৬ তারিখ থেকে ১০০ টাকা জরিমানা যুক্ত হবে।"
-                }
+        } else {
+            if (isEn) {
+                "Reminder: Pay by 15th" to
+                    "Unpaid: ${formatMoney(summary.totalRemainingDue, language)}. Pay before the 15th to avoid a ৳ 100 fine."
+            } else {
+                "সতর্কতা: ১৫ তারিখের মধ্যে জমা দিন" to
+                    "বকেয়া ${formatMoney(summary.totalRemainingDue, language)}। ১৫ তারিখের পর ১০০ টাকা জরিমানা যুক্ত হবে।"
             }
-            MonthlyPaymentStatus.OVERDUE_FINE -> {
-                if (isEn) {
-                    "৳ 100 Late Fine Applied" to
-                        "Total due with flat ৳ 100 fine: ${formatMoney(summary.totalRemainingDue, language)}."
-                } else {
-                    "১০০ টাকা জরিমানা যুক্ত হয়েছে!" to
-                        "নির্দিষ্ট ১০০ টাকা জরিমানা (${formatMoney(summary.fineAmount, language)}) সহ মোট বকেয়া ${formatMoney(summary.totalRemainingDue, language)}।"
-                }
-            }
-            MonthlyPaymentStatus.PAID -> return
         }
 
         showNotification(context, NOTIF_ID_PAYMENT, title, body, navTarget = NAV_TARGET_PAYMENT)
@@ -257,7 +259,8 @@ object NotificationHelper {
     }
 
     /**
-     * Schedules an inexact daily AlarmManager check around 09:00 AM (zero restricted exact-alarm permission).
+     * Schedules an inexact daily AlarmManager check around 10:00 AM (zero restricted exact-alarm permission).
+     * The receiver strictly posts notifications only on day 1 and days 13–15 when unpaid.
      */
     fun scheduleDailyPaymentCheck(context: Context) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -269,7 +272,7 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val calendar = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 9)
+            set(Calendar.HOUR_OF_DAY, 10)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             if (timeInMillis <= System.currentTimeMillis()) {
@@ -290,27 +293,27 @@ object NotificationHelper {
         val cachedMonth = prefs.getString(KEY_PENDING_MONTH, "")
         val isPaid = if (cachedMonth == currentMonth) prefs.getBoolean(KEY_PENDING_IS_PAID, false) else false
         val baseDue = prefs.getLong(KEY_PENDING_BASE_DUE, 0L)
-        if (isPaid || baseDue <= 0L) return
+        if (isPaid || baseDue <= 0L) {
+            NotificationManagerCompat.from(context).cancel(NOTIF_ID_PAYMENT)
+            return
+        }
 
         val day = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
-        val status = when {
-            day in 1..9 -> MonthlyPaymentStatus.DUE_OPEN
-            day in 10..15 -> MonthlyPaymentStatus.WARNING
-            else -> MonthlyPaymentStatus.OVERDUE_FINE
-        }
-        val fine = if (status == MonthlyPaymentStatus.OVERDUE_FINE) LATE_FINE_FLAT_AMOUNT else 0L
+        if (day != 1 && day !in 13..15) return
+
+        val status = if (day == 1) MonthlyPaymentStatus.DUE_OPEN else MonthlyPaymentStatus.WARNING
         val summary = MemberPaymentSummary(
             monthKey = currentMonth,
             dayOfMonth = day,
             shareCount = (baseDue / 2000L).coerceAtLeast(1L),
             baseMonthlyDue = baseDue,
             paidThisMonth = 0L,
-            fineAmount = fine,
-            totalRemainingDue = baseDue + fine,
+            fineAmount = 0L,
+            totalRemainingDue = baseDue,
             status = status
         )
         val lang = LanguagePreferences(context).language.value
-        checkAndNotifyPaymentStatus(context, summary, lang)
+        checkAndNotifyPaymentStatus(context, summary, lang, fromAlarm = true)
     }
 }
 

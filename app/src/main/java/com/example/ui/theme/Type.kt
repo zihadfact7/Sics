@@ -20,6 +20,10 @@ val InterFontFamily = FontFamily(
     Font(R.font.inter, FontWeight.Normal)
 )
 
+val PlayfairDisplayFontFamily = FontFamily(
+    Font(R.font.playfair_display, FontWeight.Normal)
+)
+
 private fun buildTypography(fontFamily: FontFamily, isBangla: Boolean): Typography {
     // Slightly taller line heights for Bengali prevent matra/juktakkhor clipping across devices
     val lh = if (isBangla) 1.48f else 1.32f

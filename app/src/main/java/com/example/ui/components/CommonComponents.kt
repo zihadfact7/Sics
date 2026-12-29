@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +28,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -39,7 +43,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
@@ -66,6 +74,8 @@ import com.example.data.Member
 import com.example.data.MemberPaymentSummary
 import com.example.data.MonthlyPaymentStatus
 import com.example.data.decodeBase64ToBitmap
+import com.example.data.effectiveTransactionDateTimeMillis
+import com.example.data.formatBangladeshDateTimeWithSeconds
 import com.example.data.formatDigits
 import com.example.data.formatLocalizedDate
 import com.example.data.formatMoney
@@ -188,30 +198,38 @@ fun PaymentAlertBanner(
     val s = LocalAppStrings.current
     val lang = s.language
 
+    val isNormalDue = summary.status == MonthlyPaymentStatus.DUE_OPEN
+    val isPaid = summary.status == MonthlyPaymentStatus.PAID
+
     val (bgBrush, borderColor, icon, iconTint, titleColor, titleText, bodyText) = when (summary.status) {
         MonthlyPaymentStatus.DUE_OPEN -> PaymentBannerStyle(
-            bgBrush = Brush.linearGradient(listOf(HeroObsidianStart, HeroObsidianEnd)),
-            borderColor = HeroChampagne.copy(alpha = 0.45f),
+            bgBrush = Brush.linearGradient(
+                listOf(
+                    MaterialTheme.colorScheme.surfaceContainerLowest,
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                )
+            ),
+            borderColor = MaterialTheme.colorScheme.outlineVariant,
             icon = Icons.Rounded.NotificationsActive,
-            iconTint = HeroChampagne,
-            titleColor = Color.White,
+            iconTint = MaterialTheme.colorScheme.primary,
+            titleColor = MaterialTheme.colorScheme.onSurface,
             titleText = s.paymentDueBannerTitle,
             bodyText = s.paymentDueBannerBody
         )
         MonthlyPaymentStatus.WARNING -> PaymentBannerStyle(
-            bgBrush = Brush.linearGradient(listOf(Color(0xFF5E3E11), SlateWarning)),
-            borderColor = HeroChampagne.copy(alpha = 0.55f),
+            bgBrush = Brush.linearGradient(listOf(Color(0xFF7A4B08), SlateWarning)),
+            borderColor = HeroChampagne.copy(alpha = 0.65f),
             icon = Icons.Rounded.WarningAmber,
-            iconTint = Color(0xFFF3E2BC),
+            iconTint = Color(0xFFFFEAB0),
             titleColor = Color.White,
             titleText = s.paymentWarningBannerTitle,
             bodyText = s.paymentWarningBannerBody
         )
         MonthlyPaymentStatus.OVERDUE_FINE -> PaymentBannerStyle(
-            bgBrush = Brush.linearGradient(listOf(Color(0xFF6B2428), ExpenseCrimson)),
-            borderColor = HeroRoseMuted.copy(alpha = 0.55f),
+            bgBrush = Brush.linearGradient(listOf(Color(0xFF731E24), ExpenseCrimson)),
+            borderColor = HeroRoseMuted.copy(alpha = 0.6f),
             icon = Icons.Rounded.ErrorOutline,
-            iconTint = Color(0xFFF6D4D2),
+            iconTint = Color(0xFFFFDAD6),
             titleColor = Color.White,
             titleText = s.paymentOverdueBannerTitle,
             bodyText = s.paymentOverdueBannerBody
@@ -227,30 +245,36 @@ fun PaymentAlertBanner(
         )
     }
 
-    val isPaid = summary.status == MonthlyPaymentStatus.PAID
-    val secondaryTextColor = if (isPaid) MaterialTheme.colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.9f)
+    val useDarkInk = isPaid || isNormalDue
+    val secondaryTextColor = if (useDarkInk) MaterialTheme.colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.92f)
+    val amountColor = if (isNormalDue) MaterialTheme.colorScheme.primary else Color(0xFFFFEAB0)
+    val dividerColor = if (isNormalDue) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.22f)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(bgBrush)
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 11.dp)
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .padding(horizontal = 13.dp, vertical = 10.dp)
             .testTag("payment_alert_banner")
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isPaid) JadeTertiary.copy(alpha = 0.14f)
-                            else Color.White.copy(alpha = 0.16f)
+                            when {
+                                isPaid -> JadeTertiary.copy(alpha = 0.14f)
+                                isNormalDue -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                else -> Color.White.copy(alpha = 0.18f)
+                            }
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -258,38 +282,38 @@ fun PaymentAlertBanner(
                         imageVector = icon,
                         contentDescription = null,
                         tint = iconTint,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = titleText,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = titleColor
                     )
                     Text(
                         text = bodyText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = secondaryTextColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryTextColor
                     )
                 }
                 if (!isPaid) {
                     Text(
                         text = formatMoney(summary.totalRemainingDue, lang),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFFF9E9BF)
+                        color = amountColor,
+                        softWrap = false
                     )
                 }
             }
 
             if (!isPaid) {
-                HorizontalDivider(color = Color.White.copy(alpha = 0.18f))
+                HorizontalDivider(color = dividerColor)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -297,17 +321,16 @@ fun PaymentAlertBanner(
                 ) {
                     Text(
                         text = "${s.baseShareDue}: ${formatMoney(summary.baseMonthlyDue, lang)}" +
-                            if (summary.paidThisMonth > 0L) "  •  -${formatMoney(summary.paidThisMonth, lang)}" else "",
+                            if (summary.paidThisMonth > 0L) " • -${formatMoney(summary.paidThisMonth, lang)}" else "",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.88f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        color = secondaryTextColor,
                         modifier = Modifier.weight(1f)
                     )
                     if (summary.fineAmount > 0L) {
+                        Spacer(modifier = Modifier.width(6.dp))
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = HeroChampagne.copy(alpha = 0.22f)
+                            color = HeroChampagne.copy(alpha = 0.26f)
                         ) {
                             Text(
                                 text = "+${formatMoney(summary.fineAmount, lang)}",
@@ -428,13 +451,15 @@ fun FundSummaryHeroCard(
 ) {
     val s = LocalAppStrings.current
     val lang = s.language
-    val gradient = Brush.linearGradient(
-        colors = listOf(
-            HeroObsidianStart,
-            HeroObsidianMid,
-            HeroObsidianEnd
+    val gradient = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                HeroObsidianStart,
+                HeroObsidianMid,
+                HeroObsidianEnd
+            )
         )
-    )
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -556,6 +581,7 @@ private fun FundMetricPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransactionRowCard(
     transaction: LedgerTransaction,
@@ -565,8 +591,40 @@ fun TransactionRowCard(
     val s = LocalAppStrings.current
     val lang = s.language
     val isIncome = transaction.incomeType
-    val badgeBg = if (isIncome) JadeTertiaryContainer else ExpenseContainer
-    val badgeTint = if (isIncome) JadeTertiary else ExpenseCrimson
+    val isFine = transaction.lateFineType
+    val badgeBg = when {
+        isFine -> HeroChampagne.copy(alpha = 0.22f)
+        isIncome -> JadeTertiaryContainer.copy(alpha = 0.85f)
+        else -> ExpenseContainer.copy(alpha = 0.85f)
+    }
+    val badgeTint = when {
+        isFine -> Color(0xFFB47800)
+        isIncome -> JadeTertiary
+        else -> ExpenseCrimson
+    }
+    var showProofDialog by remember { mutableStateOf(false) }
+    val formattedDateTime = remember(transaction.dateMillis, transaction.submittedAtMillis, transaction.createdAt, lang) {
+        formatBangladeshDateTimeWithSeconds(effectiveTransactionDateTimeMillis(transaction), lang)
+    }
+    val formattedAmount = remember(transaction.amount, lang, isIncome) {
+        formatMoney(transaction.amount, lang, showSign = true, isExpense = !isIncome)
+    }
+    val paymentMethodLabel = remember(transaction.paymentMethod, transaction.receivedBy) {
+        when (transaction.paymentMethod) {
+            "hand_cash" -> {
+                if (transaction.receivedBy.isNotBlank()) "Hand Cash • ${transaction.receivedBy}"
+                else "Hand Cash"
+            }
+            "bank" -> "Bank"
+            "bkash" -> "bKash"
+            "nagad" -> "Nagad"
+            else -> ""
+        }
+    }
+    val hasMetaRow = transaction.memberName.isNotBlank() ||
+        (!isFine && transaction.fineAmount > 0L) ||
+        paymentMethodLabel.isNotBlank() ||
+        transaction.proofBase64.isNotBlank()
 
     Surface(
         modifier = modifier
@@ -574,96 +632,264 @@ fun TransactionRowCard(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.58f))
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(badgeBg),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
             ) {
-                Icon(
-                    imageVector = if (isIncome) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                    contentDescription = if (isIncome) s.incomeLabel else s.expenseLabel,
-                    tint = badgeTint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = transaction.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = transaction.category,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "• ${formatLocalizedDate(transaction.dateMillis, lang)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(
+                        imageVector = when {
+                            isFine -> Icons.Rounded.WarningAmber
+                            isIncome -> Icons.Rounded.ArrowDownward
+                            else -> Icons.Rounded.ArrowUpward
+                        },
+                        contentDescription = if (isIncome) s.incomeLabel else s.expenseLabel,
+                        tint = badgeTint,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    if (transaction.memberName.isNotBlank()) {
+                    Text(
+                        text = transaction.title,
+                        style = MaterialTheme.typography.titleSmall.copy(lineHeight = 19.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (transaction.category.isNotBlank()) {
                         Text(
-                            text = "${s.memberPrefix}: ${transaction.memberName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            text = transaction.category,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (transaction.fineAmount > 0L) {
+                    Text(
+                        text = formattedDateTime,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = formattedAmount,
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = badgeTint,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (isFine) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = ExpenseContainer
+                            color = HeroChampagne.copy(alpha = 0.28f)
                         ) {
                             Text(
-                                text = "${s.fineShort}: ${formatMoney(transaction.fineAmount, lang)}",
+                                text = if (lang == AppLanguage.EN) "Fine" else "জরিমানা",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ExpenseCrimson,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF7A4E00),
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = formatMoney(transaction.amount, lang, showSign = true, isExpense = !isIncome),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = badgeTint
+
+            if (hasMetaRow) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                 )
-                Text(
-                    text = if (isIncome) s.incomeLabel else s.expenseLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = badgeTint.copy(alpha = 0.85f)
-                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (transaction.memberName.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = transaction.memberName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (!isFine && transaction.fineAmount > 0L) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ExpenseContainer.copy(alpha = 0.9f)
+                        ) {
+                            Text(
+                                text = "${s.fineShort}: ${formatMoney(transaction.fineAmount, lang)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ExpenseCrimson,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (paymentMethodLabel.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Payments,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = paymentMethodLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (transaction.proofBase64.isNotBlank()) {
+                        Surface(
+                            onClick = { showProofDialog = true },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            modifier = Modifier.testTag("tx_view_proof_${transaction.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = if (lang == AppLanguage.EN) "View Proof" else "প্রমাণ দেখুন",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showProofDialog && transaction.proofBase64.isNotBlank()) {
+        val proofBitmap = remember(transaction.proofBase64) {
+            decodeBase64ToBitmap(transaction.proofBase64)
+        }
+        Dialog(
+            onDismissRequest = { showProofDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (lang == AppLanguage.EN) "Payment Proof" else "পেমেন্ট প্রমাণ",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { showProofDialog = false }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = if (lang == AppLanguage.EN) "Close" else "বন্ধ করুন"
+                            )
+                        }
+                    }
+                    if (proofBitmap != null) {
+                        Image(
+                            bitmap = proofBitmap.asImageBitmap(),
+                            contentDescription = if (lang == AppLanguage.EN) "Payment proof image" else "পেমেন্ট প্রমাণের ছবি",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(360.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        )
+                    } else {
+                        Text(
+                            text = if (lang == AppLanguage.EN) "Could not load image." else "ছবি লোড করা যায়নি।",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
         }
     }
@@ -726,10 +952,10 @@ fun MemberCard(
                     }
                 }
                 Text(
-                    text = "${member.memberCode} • ${formatDigits(member.effectiveShareCount.toString(), lang)} ${s.sharesLabel} (${formatMoney(member.effectiveMonthlyTarget, lang)})",
+                    text = "${member.memberCode} • ${formatDigits(member.effectiveShareCount.toString(), lang)} ${s.sharesLabel} • ${formatMoney(member.effectiveMonthlyTarget, lang)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
