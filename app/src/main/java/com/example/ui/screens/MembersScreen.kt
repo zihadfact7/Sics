@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -142,7 +145,13 @@ fun MembersScreen(
     memberPaymentSummaries: Map<String, MemberPaymentSummary>,
     transactions: List<LedgerTransaction>,
     onAddMemberClick: () -> Unit,
-    onMemberClick: (Member) -> Unit
+    onMemberClick: (Member) -> Unit,
+    onUpdateProfilePhoto: (
+        memberId: String,
+        photoBase64: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> }
 ) {
     if (isAdmin) {
         AdminMembersView(
@@ -154,7 +163,9 @@ fun MembersScreen(
     } else {
         PublicMembersDirectoryView(
             publicMembers = publicMembers,
-            rankings = rankings
+            rankings = rankings,
+            ownMemberId = ownMember?.id.orEmpty(),
+            onUpdateProfilePhoto = onUpdateProfilePhoto
         )
     }
 }
@@ -233,12 +244,56 @@ private fun MembersSummaryCard(
 @Composable
 private fun PublicMembersDirectoryView(
     publicMembers: List<PublicMemberProfile>,
-    rankings: List<MemberRankStanding>
+    rankings: List<MemberRankStanding>,
+    ownMemberId: String = "",
+    onUpdateProfilePhoto: (
+        memberId: String,
+        photoBase64: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> }
 ) {
     val s = LocalAppStrings.current
     val lang = s.language
+    val isEn = lang == AppLanguage.EN
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var selectedProfile by remember { mutableStateOf<PublicMemberProfile?>(null) }
+    var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isSavingPhoto by remember { mutableStateOf(false) }
+    var photoSaveError by remember { mutableStateOf<String?>(null) }
+
+    val ownPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            if (ownMemberId.isBlank()) {
+                Toast.makeText(
+                    context,
+                    if (isEn) "Member profile not linked yet. Contact admin."
+                    else "সদস্য প্রোফাইল এখনও লিঙ্ক হয়নি। অ্যাডমিনের সাথে যোগাযোগ করুন।",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                photoSaveError = null
+                val res = withContext(Dispatchers.IO) {
+                    decodeSampledBitmapFromUri(context, uri, maxDim = 1280)
+                }
+                res.onSuccess { bmp ->
+                    pendingCropBitmap = bmp
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.localizedMessage ?: if (isEn) "Could not load photo." else "ছবি লোড করা যায়নি।",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
 
     val rankLookup = remember(rankings) { rankings.associateBy { it.memberId } }
     val totalShares = remember(publicMembers) { publicMembers.sumOf { it.shareCount } }
@@ -375,8 +430,11 @@ private fun PublicMembersDirectoryView(
         }
     }
 
-    selectedProfile?.let { p ->
-        val rank = rankLookup[p.memberId.ifBlank { p.id }]
+    selectedProfile?.let { rawProfile ->
+        val p = publicMembers.firstOrNull { it.memberId.ifBlank { it.id } == rawProfile.memberId.ifBlank { rawProfile.id } } ?: rawProfile
+        val pId = p.memberId.ifBlank { p.id }
+        val isSelf = ownMemberId.isNotBlank() && pId == ownMemberId
+        val rank = rankLookup[pId]
         ModalBottomSheet(
             onDismissRequest = { selectedProfile = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -388,7 +446,56 @@ private fun PublicMembersDirectoryView(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                MemberAvatar(photoBase64 = p.photoBase64, fullName = p.fullName, active = p.status == "active", size = 76.dp)
+                Box(
+                    modifier = Modifier
+                        .size(82.dp)
+                        .then(
+                            if (isSelf) {
+                                Modifier.clickable {
+                                    ownPhotoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            } else Modifier
+                        )
+                        .testTag("public_self_avatar_picker"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MemberAvatar(photoBase64 = p.photoBase64, fullName = p.fullName, active = p.status == "active", size = 76.dp)
+                    if (isSelf) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .align(Alignment.BottomEnd)
+                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoCamera,
+                                    contentDescription = if (isEn) "Change photo" else "ছবি পরিবর্তন করুন",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (isSelf) {
+                    TextButton(
+                        onClick = {
+                            ownPhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.testTag("public_self_change_photo_btn")
+                    ) {
+                        Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isEn) "Change profile photo" else "প্রোফাইল ছবি পরিবর্তন করুন")
+                    }
+                }
                 Text(p.fullName, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text("${p.designation} • ID: ${p.memberCode.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (rank != null) {
@@ -426,6 +533,52 @@ private fun PublicMembersDirectoryView(
                 Spacer(Modifier.height(20.dp))
             }
         }
+    }
+
+    pendingCropBitmap?.let { cropSource ->
+        ProfileImageCropDialog(
+            sourceBitmap = cropSource,
+            isEn = isEn,
+            outputSizePx = 256,
+            maxBytes = 90_000,
+            maxBase64Len = 135_000,
+            isSaving = isSavingPhoto,
+            externalError = photoSaveError,
+            onChangeImage = {
+                photoSaveError = null
+                pendingCropBitmap = null
+                ownPhotoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onDismiss = {
+                if (!isSavingPhoto) {
+                    photoSaveError = null
+                    pendingCropBitmap = null
+                }
+            },
+            onCropped = { encoded ->
+                if (ownMemberId.isBlank()) {
+                    photoSaveError = if (isEn) "Member profile not found." else "সদস্য প্রোফাইল পাওয়া যায়নি।"
+                    return@ProfileImageCropDialog
+                }
+                isSavingPhoto = true
+                photoSaveError = null
+                onUpdateProfilePhoto(
+                    ownMemberId,
+                    encoded,
+                    {
+                        isSavingPhoto = false
+                        photoSaveError = null
+                        pendingCropBitmap = null
+                    },
+                    { errMsg ->
+                        isSavingPhoto = false
+                        photoSaveError = errMsg
+                    }
+                )
+            }
+        )
     }
 }
 
@@ -861,13 +1014,47 @@ fun MemberDetailSheet(
     onDismiss: () -> Unit,
     onEditClick: (Member) -> Unit,
     onAddDepositClick: (Member, MemberPaymentSummary?) -> Unit,
-    onDeleteClick: (Member) -> Unit
+    onDeleteClick: (Member) -> Unit,
+    onUpdateProfilePhoto: (
+        memberId: String,
+        photoBase64: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> }
 ) {
     val s = LocalAppStrings.current
     val lang = s.language
+    val isEn = lang == AppLanguage.EN
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var previewDoc by remember { mutableStateOf(false) }
+    var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isSavingPhoto by remember { mutableStateOf(false) }
+    var photoSaveError by remember { mutableStateOf<String?>(null) }
+
+    val detailPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                photoSaveError = null
+                val res = withContext(Dispatchers.IO) {
+                    decodeSampledBitmapFromUri(context, uri, maxDim = 1280)
+                }
+                res.onSuccess { bmp ->
+                    pendingCropBitmap = bmp
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.localizedMessage ?: if (isEn) "Could not load photo." else "ছবি লোড করা যায়নি।",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
 
     val memberTxs = remember(transactions, member) {
         transactions.filter { tx ->
@@ -892,12 +1079,41 @@ fun MemberDetailSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MemberAvatar(
-                    photoBase64 = member.photoBase64,
-                    fullName = member.fullName,
-                    active = member.activeStatus,
-                    size = 56.dp
-                )
+                Box(
+                    modifier = Modifier
+                        .size(62.dp)
+                        .clickable {
+                            detailPhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        .testTag("member_detail_avatar_picker"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MemberAvatar(
+                        photoBase64 = member.photoBase64,
+                        fullName = member.fullName,
+                        active = member.activeStatus,
+                        size = 56.dp
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .align(Alignment.BottomEnd)
+                            .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = if (isEn) "Change photo" else "ছবি পরিবর্তন করুন",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1070,6 +1286,52 @@ fun MemberDetailSheet(
             onDismiss = { previewDoc = false }
         )
     }
+
+    pendingCropBitmap?.let { cropSource ->
+        ProfileImageCropDialog(
+            sourceBitmap = cropSource,
+            isEn = isEn,
+            outputSizePx = 256,
+            maxBytes = 90_000,
+            maxBase64Len = 135_000,
+            isSaving = isSavingPhoto,
+            externalError = photoSaveError,
+            onChangeImage = {
+                photoSaveError = null
+                pendingCropBitmap = null
+                detailPhotoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onDismiss = {
+                if (!isSavingPhoto) {
+                    photoSaveError = null
+                    pendingCropBitmap = null
+                }
+            },
+            onCropped = { encoded ->
+                if (member.id.isBlank()) {
+                    photoSaveError = if (isEn) "Member profile not found." else "সদস্য প্রোফাইল পাওয়া যায়নি।"
+                    return@ProfileImageCropDialog
+                }
+                isSavingPhoto = true
+                photoSaveError = null
+                onUpdateProfilePhoto(
+                    member.id,
+                    encoded,
+                    {
+                        isSavingPhoto = false
+                        photoSaveError = null
+                        pendingCropBitmap = null
+                    },
+                    { errMsg ->
+                        isSavingPhoto = false
+                        photoSaveError = errMsg
+                    }
+                )
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1182,12 +1444,41 @@ fun MemberEditorSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                MemberAvatar(
-                    photoBase64 = photoBase64,
-                    fullName = fullName.ifBlank { "S" },
-                    active = true,
-                    size = 68.dp
-                )
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clickable(enabled = !isProcessingPhoto) {
+                            profilePhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                        .testTag("member_editor_avatar_picker"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MemberAvatar(
+                        photoBase64 = photoBase64,
+                        fullName = fullName.ifBlank { "S" },
+                        active = true,
+                        size = 68.dp
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .align(Alignment.BottomEnd)
+                            .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = if (photoBase64.isBlank()) s.uploadProfilePhoto else s.changeProfilePhoto,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedButton(
                         onClick = {
@@ -1208,6 +1499,15 @@ fun MemberEditorSheet(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (photoBase64.isBlank()) s.uploadProfilePhoto else s.changeProfilePhoto)
+                    }
+                    if (existingMember != null && photoBase64 != existingMember.photoBase64) {
+                        Text(
+                            text = if (lang == AppLanguage.EN) "New photo ready — tap Update below to save"
+                            else "নতুন ছবি প্রস্তুত — সংরক্ষণ করতে নিচে আপডেট চাপুন",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     if (photoBase64.isNotBlank()) {
                         TextButton(onClick = { photoBase64 = "" }) {
@@ -1598,6 +1898,13 @@ fun MemberEditorSheet(
             outputSizePx = 220,
             maxBytes = 95_000,
             maxBase64Len = 135_000,
+            confirmLabel = if (lang == AppLanguage.EN) "Use Photo" else "ছবি যুক্ত করুন",
+            onChangeImage = {
+                pendingCropBitmap = null
+                profilePhotoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
             onDismiss = { pendingCropBitmap = null },
             onCropped = { encoded ->
                 photoBase64 = encoded

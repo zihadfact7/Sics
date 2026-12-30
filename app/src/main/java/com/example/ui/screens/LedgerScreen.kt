@@ -95,10 +95,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import com.example.data.formatBangladeshDateTime
 import com.example.ui.theme.LocalAppColors
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 
-private enum class LedgerFilter { ALL, INCOME, EXPENSE, LOANS, MINE }
+private enum class LedgerFilter { ALL, INCOME, EXPENSE, INVESTMENT, LOANS, MINE }
 
 @Composable
 fun LedgerScreen(
@@ -121,7 +123,8 @@ fun LedgerScreen(
         when (filter) {
             LedgerFilter.ALL -> transactions
             LedgerFilter.INCOME -> transactions.filter { it.incomeType && !it.loanType }
-            LedgerFilter.EXPENSE -> transactions.filter { !it.incomeType && !it.loanType }
+            LedgerFilter.EXPENSE -> transactions.filter { !it.incomeType && !it.loanType && !it.investmentEntry }
+            LedgerFilter.INVESTMENT -> transactions.filter { it.investmentEntry }
             LedgerFilter.LOANS -> transactions.filter { it.loanType }
             LedgerFilter.MINE -> transactions.filter {
                 currentUserEmail.isNotBlank() &&
@@ -187,7 +190,13 @@ fun LedgerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val tabs = if (isAdmin) {
-                            listOf(LedgerFilter.ALL, LedgerFilter.INCOME, LedgerFilter.EXPENSE, LedgerFilter.LOANS)
+                            listOf(
+                                LedgerFilter.ALL,
+                                LedgerFilter.INCOME,
+                                LedgerFilter.EXPENSE,
+                                LedgerFilter.INVESTMENT,
+                                LedgerFilter.LOANS
+                            )
                         } else {
                             LedgerFilter.entries
                         }
@@ -196,6 +205,7 @@ fun LedgerScreen(
                                 LedgerFilter.ALL -> s.filterAll
                                 LedgerFilter.INCOME -> s.filterIncome
                                 LedgerFilter.EXPENSE -> s.filterExpense
+                                LedgerFilter.INVESTMENT -> s.filterInvestment
                                 LedgerFilter.LOANS -> s.filterLoans
                                 LedgerFilter.MINE -> s.filterMine
                             }
@@ -205,6 +215,112 @@ fun LedgerScreen(
                                 label = { Text(label) },
                                 modifier = Modifier.testTag("ledger_filter_${tab.name.lowercase()}")
                             )
+                        }
+                    }
+                }
+
+                if (filter == LedgerFilter.EXPENSE) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = appColors.dangerContainer,
+                            border = BorderStroke(1.dp, appColors.danger.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(appColors.danger.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.RemoveCircleOutline,
+                                        contentDescription = null,
+                                        tint = appColors.danger
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (lang == AppLanguage.EN) "Total Project Expense" else "মোট প্রকল্প ব্যয়",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = appColors.onDangerContainer.copy(alpha = 0.85f)
+                                    )
+                                    Text(
+                                        text = formatMoney(fundSummary.totalExpense, lang),
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = appColors.onDangerContainer
+                                    )
+                                    Text(
+                                        text = if (lang == AppLanguage.EN) {
+                                            "General & project costs only — strictly excludes Current Investments."
+                                        } else {
+                                            "সাধারণ ও বিভিন্ন কাজের খরচ — বর্তমান বিনিয়োগ এখানে যুক্ত নয়।"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = appColors.onDangerContainer.copy(alpha = 0.78f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (filter == LedgerFilter.INVESTMENT) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.42f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.TrendingUp,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (lang == AppLanguage.EN) "Total Current Investments" else "মোট বর্তমান বিনিয়োগ",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    )
+                                    Text(
+                                        text = formatMoney(fundSummary.totalInvestment, lang),
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = if (lang == AppLanguage.EN) {
+                                            "Kept completely separate from Project Expenses."
+                                        } else {
+                                            "প্রকল্প ব্যয় থেকে সম্পূর্ণ আলাদা হিসাব।"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -459,6 +575,7 @@ fun TransactionEditorSheet(
     onDelete: (LedgerTransaction) -> Unit
 ) {
     val s = LocalAppStrings.current
+    val appColors = LocalAppColors.current
     val lang = s.language
     val isEn = lang == AppLanguage.EN
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -633,9 +750,12 @@ fun TransactionEditorSheet(
                 }
             }
 
+            val isLinkedInvestment = existingTx?.investmentId?.isNotBlank() == true
+
             // Transaction Type Segmented Switch
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
+                    enabled = !isLinkedInvestment,
                     selected = type == "income",
                     onClick = {
                         type = "income"
@@ -646,6 +766,7 @@ fun TransactionEditorSheet(
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                 ) { Text(s.incomeTab, fontWeight = FontWeight.Bold) }
                 SegmentedButton(
+                    enabled = !isLinkedInvestment,
                     selected = type == "expense",
                     onClick = {
                         type = "expense"
@@ -710,13 +831,18 @@ fun TransactionEditorSheet(
                 OutlinedTextField(
                     value = category,
                     onValueChange = {
-                        category = it
-                        showCategorySuggestions = true
+                        if (!isLinkedInvestment) {
+                            category = it
+                            showCategorySuggestions = true
+                        }
                     },
+                    enabled = !isLinkedInvestment,
+                    readOnly = isLinkedInvestment,
                     label = { Text(s.categoryLabel) },
                     shape = fieldShape,
                     trailingIcon = {
                         IconButton(
+                            enabled = !isLinkedInvestment,
                             onClick = { showCategorySuggestions = !showCategorySuggestions },
                             modifier = Modifier.testTag("tx_category_toggle")
                         ) {
@@ -733,7 +859,7 @@ fun TransactionEditorSheet(
                     singleLine = true
                 )
 
-                androidx.compose.animation.AnimatedVisibility(visible = showCategorySuggestions) {
+                androidx.compose.animation.AnimatedVisibility(visible = !isLinkedInvestment && showCategorySuggestions) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -789,6 +915,46 @@ fun TransactionEditorSheet(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (type == "expense") {
+                    val isInvestmentCat = existingTx?.investmentId?.isNotBlank() == true ||
+                        category.trim() == "বিনিয়োগ ব্যয়" ||
+                        category.trim().equals("Investment Expense", ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isInvestmentCat) MaterialTheme.colorScheme.secondaryContainer
+                        else appColors.dangerContainer,
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (isInvestmentCat) MaterialTheme.colorScheme.secondary.copy(alpha = 0.38f)
+                            else appColors.danger.copy(alpha = 0.32f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when {
+                                existingTx?.investmentId?.isNotBlank() == true -> if (isEn) {
+                                    "Linked to a Current Investment record — counted strictly under Current Investments."
+                                } else {
+                                    "এটি বর্তমান বিনিয়োগের সাথে যুক্ত — শুধুমাত্র বর্তমান বিনিয়োগ হিসাবে গণনা হবে।"
+                                }
+                                isInvestmentCat -> if (isEn) {
+                                    "Counted strictly under Current Investments (separate from Project Expense)."
+                                } else {
+                                    "এই লেনদেন শুধুমাত্র 'বর্তমান বিনিয়োগ' খাতে যোগ হবে (প্রকল্প ব্যয় নয়)।"
+                                }
+                                else -> if (isEn) {
+                                    "Counted strictly under Project Expense (separate from Current Investments)."
+                                } else {
+                                    "এই লেনদেন শুধুমাত্র 'প্রকল্প ব্যয়' খাতে যোগ হবে (বিনিয়োগ নয়)।"
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isInvestmentCat) MaterialTheme.colorScheme.onSecondaryContainer else appColors.onDangerContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
                 }
             }

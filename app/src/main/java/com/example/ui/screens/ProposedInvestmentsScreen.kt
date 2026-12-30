@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -468,20 +469,38 @@ fun ProposedInvestmentsScreen(
         val imgPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
                 scope.launch {
+                    val remainingBudget = (960_000 - docB64.length).coerceAtLeast(80_000)
+                    val targetMaxBytes = ((remainingBudget * 3L) / 4L).toInt().coerceIn(60_000, 680_000)
                     val res = withContext(Dispatchers.IO) {
-                        encodeImageUriToBase64(context, uri, 800, 220_000, 310_000)
+                        encodeImageUriToBase64(context, uri, 1440, targetMaxBytes, remainingBudget)
                     }
                     res.onSuccess { pendingProposalImgB64 = it }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                err.localizedMessage ?: if (isEn) "Could not load image." else "ছবি লোড করা যায়নি।",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                 }
             }
         }
         val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
             if (uri != null) {
                 scope.launch {
+                    val remainingBudget = (960_000 - imageB64.length).coerceAtLeast(80_000)
+                    val targetMaxBytes = ((remainingBudget * 3L) / 4L).toInt().coerceIn(60_000, 680_000)
                     val res = withContext(Dispatchers.IO) {
-                        encodeImageUriToBase64(context, uri, 800, 220_000, 310_000)
+                        encodeImageUriToBase64(context, uri, 1440, targetMaxBytes, remainingBudget)
                     }
                     res.onSuccess { pendingProposalDocB64 = it }
+                        .onFailure { err ->
+                            Toast.makeText(
+                                context,
+                                err.localizedMessage ?: if (isEn) "Could not load document." else "ডকুমেন্ট লোড করা যায়নি।",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                 }
             }
         }

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -92,6 +93,7 @@ import com.example.ui.theme.HeroObsidianStart
 import com.example.ui.theme.HeroRoseMuted
 import com.example.ui.theme.JadeTertiary
 import com.example.ui.theme.JadeTertiaryContainer
+import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.SlateWarning
 import com.example.ui.theme.SlateWarningContainer
 
@@ -520,7 +522,7 @@ fun FundSummaryHeroCard(
                     modifier = Modifier.weight(1f)
                 )
                 FundMetricPill(
-                    label = s.totalExpense,
+                    label = s.projectExpenseOverall,
                     amount = formatMoney(summary.totalExpense, lang),
                     icon = Icons.Rounded.ArrowUpward,
                     iconBg = HeroRoseMuted.copy(alpha = 0.22f),
@@ -528,6 +530,15 @@ fun FundSummaryHeroCard(
                     modifier = Modifier.weight(1f)
                 )
             }
+            Spacer(modifier = Modifier.height(10.dp))
+            FundMetricPill(
+                label = s.currentInvestmentsTitle,
+                amount = formatMoney(summary.totalInvestment, lang),
+                icon = Icons.Rounded.TrendingUp,
+                iconBg = HeroChampagne.copy(alpha = 0.22f),
+                iconTint = HeroChampagne,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -589,18 +600,22 @@ fun TransactionRowCard(
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
+    val appColors = LocalAppColors.current
     val lang = s.language
     val isIncome = transaction.incomeType
     val isFine = transaction.lateFineType
+    val isInvestment = transaction.investmentEntry
     val badgeBg = when {
-        isFine -> HeroChampagne.copy(alpha = 0.22f)
-        isIncome -> JadeTertiaryContainer.copy(alpha = 0.85f)
-        else -> ExpenseContainer.copy(alpha = 0.85f)
+        isInvestment -> MaterialTheme.colorScheme.secondaryContainer
+        isFine -> appColors.warningContainer
+        isIncome -> appColors.infoContainer
+        else -> appColors.dangerContainer
     }
     val badgeTint = when {
-        isFine -> Color(0xFFB47800)
-        isIncome -> JadeTertiary
-        else -> ExpenseCrimson
+        isInvestment -> MaterialTheme.colorScheme.secondary
+        isFine -> appColors.warning
+        isIncome -> appColors.info
+        else -> appColors.danger
     }
     var showProofDialog by remember { mutableStateOf(false) }
     val formattedDateTime = remember(transaction.dateMillis, transaction.submittedAtMillis, transaction.createdAt, lang) {
@@ -654,10 +669,15 @@ fun TransactionRowCard(
                     Icon(
                         imageVector = when {
                             isFine -> Icons.Rounded.WarningAmber
+                            isInvestment -> Icons.Rounded.TrendingUp
                             isIncome -> Icons.Rounded.ArrowDownward
                             else -> Icons.Rounded.ArrowUpward
                         },
-                        contentDescription = if (isIncome) s.incomeLabel else s.expenseLabel,
+                        contentDescription = when {
+                            isInvestment -> s.currentInvestmentsTitle
+                            isIncome -> s.incomeLabel
+                            else -> s.projectExpenseOverall
+                        },
                         tint = badgeTint,
                         modifier = Modifier.size(20.dp)
                     )
@@ -705,16 +725,23 @@ fun TransactionRowCard(
                         maxLines = 1,
                         softWrap = false
                     )
-                    if (isFine) {
+                    if (isFine || isInvestment) {
+                        val chipBg = if (isInvestment) MaterialTheme.colorScheme.secondaryContainer else appColors.warningContainer
+                        val chipText = if (isInvestment) MaterialTheme.colorScheme.onSecondaryContainer else appColors.onWarningContainer
+                        val chipBorder = if (isInvestment) MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f) else appColors.warning.copy(alpha = 0.35f)
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = HeroChampagne.copy(alpha = 0.28f)
+                            color = chipBg,
+                            border = BorderStroke(0.8.dp, chipBorder)
                         ) {
                             Text(
-                                text = if (lang == AppLanguage.EN) "Fine" else "জরিমানা",
+                                text = when {
+                                    isFine -> if (lang == AppLanguage.EN) "Fine" else "জরিমানা"
+                                    else -> if (lang == AppLanguage.EN) "Investment" else "বিনিয়োগ"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF7A4E00),
+                                color = chipText,
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
@@ -763,13 +790,13 @@ fun TransactionRowCard(
                     if (!isFine && transaction.fineAmount > 0L) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = ExpenseContainer.copy(alpha = 0.9f)
+                            color = appColors.dangerContainer
                         ) {
                             Text(
                                 text = "${s.fineShort}: ${formatMoney(transaction.fineAmount, lang)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = ExpenseCrimson,
+                                color = appColors.onDangerContainer,
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )

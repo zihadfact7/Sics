@@ -739,6 +739,12 @@ class SomitiRepository(
                 cleanCategory == "জরিমানা আদায়" ||
                     cleanTitle.startsWith("Late Payment Fine", ignoreCase = true)
                 )
+            val isLinkedInvestment = !isCreate && existingTx.investmentId.isNotBlank()
+            val isInvestmentEntry = (cleanType == "expense" || isLinkedInvestment) && (
+                isLinkedInvestment ||
+                    cleanCategory == "বিনিয়োগ ব্যয়" ||
+                    cleanCategory.equals("Investment Expense", ignoreCase = true)
+                )
             val safeMethod = if (cleanType == "income" && !isFineCategory &&
                 paymentMethod in setOf("", "hand_cash", "bank", "bkash", "nagad")
             ) paymentMethod else ""
@@ -787,6 +793,9 @@ class SomitiRepository(
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
+                        if (cleanType == "expense") {
+                            payload["paymentKind"] = if (isInvestmentEntry) "investment" else "general"
+                        }
                         if (safeMethod.isNotEmpty()) payload["paymentMethod"] = safeMethod
                         if (safeReceivedBy.isNotEmpty()) payload["receivedBy"] = safeReceivedBy
                         if (safeProofBase64.isNotEmpty()) payload["proofBase64"] = safeProofBase64
@@ -837,21 +846,28 @@ class SomitiRepository(
                     }
                 }
             } else {
-                val effectivePaymentKind = if (isFineCategory) "late_fine" else existingTx.paymentKind
+                val effectiveType = if (isLinkedInvestment) "expense" else cleanType
+                val effectivePaymentKind = when {
+                    isFineCategory && !isLinkedInvestment -> "late_fine"
+                    isLinkedInvestment || isInvestmentEntry -> "investment"
+                    effectiveType == "expense" -> "general"
+                    existingTx.paymentKind == "investment" || existingTx.paymentKind == "general" -> "monthly"
+                    else -> existingTx.paymentKind
+                }
                 val payload = mapOf<String, Any>(
-                    "type" to cleanType,
-                    "category" to cleanCategory,
-                    "title" to if (isFineCategory) "Late Payment Fine – $amount BDT" else cleanTitle,
+                    "type" to effectiveType,
+                    "category" to if (isLinkedInvestment) "বিনিয়োগ ব্যয়" else cleanCategory,
+                    "title" to if (isFineCategory && !isLinkedInvestment) "Late Payment Fine – $amount BDT" else cleanTitle,
                     "amount" to amount,
-                    "fineAmount" to (if (isFineCategory) 0L else cleanFine),
+                    "fineAmount" to (if (isFineCategory || effectiveType == "expense") 0L else cleanFine),
                     "paymentKind" to effectivePaymentKind,
-                    "paymentMethod" to safeMethod,
-                    "receivedBy" to safeReceivedBy,
-                    "proofBase64" to safeProofBase64,
+                    "paymentMethod" to (if (effectiveType == "income") safeMethod else ""),
+                    "receivedBy" to (if (effectiveType == "income") safeReceivedBy else ""),
+                    "proofBase64" to (if (effectiveType == "income") safeProofBase64 else ""),
                     "dateMillis" to dateMillis,
-                    "memberId" to memberId,
-                    "memberName" to memberName,
-                    "memberEmail" to memberEmail,
+                    "memberId" to (if (effectiveType == "income") memberId else ""),
+                    "memberName" to (if (effectiveType == "income") memberName else ""),
+                    "memberEmail" to (if (effectiveType == "income") memberEmail else ""),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 batch.update(txRef, payload)
@@ -1204,6 +1220,52 @@ class SomitiRepository(
                     if (fsErr == null && error is CancellationException) throw error
                     handleFirestoreError(fsErr ?: error, OperationType.GET, path)
                     emit(false)
+                }
+        )
+    }
+
+    fun observeOwnApprovedMemberId(uid: String): Flow<String> = flow {
+        requireUserId()
+        val path = "$COLLECTION_APPROVED_USERS/$uid"
+        emitAll(
+            db.collection(COLLECTION_APPROVED_USERS).document(uid)
+                .snapshots()
+                .map { it.getString("memberId").orEmpty().trim() }
+                .catch { error ->
+                    val fsErr = error.findFirestoreError()
+                    if (fsErr == null && error is CancellationException) throw error
+                    handleFirestoreError(fsErr ?: error, OperationType.GET, path)
+                    emit("")
+                }
+        )
+    }
+
+    fun observeOwnMemberById(memberId: String): Flow<Member?> = flow {
+        val authedUid = requireUserId()
+        val cleanId = memberId.trim()
+        if (cleanId.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "$COLLECTION_MEMBERS/$cleanId"
+        emitAll(
+            db.collection(COLLECTION_MEMBERS).document(cleanId)
+                .snapshots()
+                .map { snapshot ->
+                    val m = snapshot.toObject(
+                        Member::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    if (m != null && !m.archived) m else null
+                }
+                .retryTransient()
+                .catch { error ->
+                    val fsErr = error.findFirestoreError()
+                    if (fsErr == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == authedUid) {
+                        handleFirestoreError(fsErr ?: error, OperationType.GET, path)
+                    }
+                    emit(null)
                 }
         )
     }
@@ -2396,16 +2458,31 @@ class SomitiRepository(
                 if (tx.amount <= 0L || tx.title.isBlank()) return@forEach
                 val id = resolveId(tx.id, COLLECTION_TRANSACTIONS)
                 val ref = db.collection(COLLECTION_TRANSACTIONS).document(id)
+                val txType = if (tx.type == "expense") "expense" else "income"
+                val safeKind = if (tx.paymentKind in setOf("monthly", "advance", "loan", "loan_return", "general", "investment", "late_fine")) {
+                    tx.paymentKind
+                } else if (txType == "expense") "general" else "monthly"
+                val safeMethod = if (tx.paymentMethod in setOf("", "hand_cash", "bank", "bkash", "nagad")) {
+                    tx.paymentMethod
+                } else ""
                 val mutableFields = mutableMapOf<String, Any>(
-                    "type" to if (tx.type == "expense") "expense" else "income",
+                    "type" to txType,
                     "category" to tx.category.trim().ifBlank { "অন্যান্য" }.take(60),
                     "title" to tx.title.trim().take(120),
                     "amount" to tx.amount.coerceIn(1L, 1_000_000_000L),
                     "fineAmount" to tx.fineAmount.coerceIn(0L, 100_000_000L),
                     "dateMillis" to tx.dateMillis.coerceAtLeast(1L),
+                    "submittedAtMillis" to tx.submittedAtMillis.coerceAtLeast(0L),
                     "memberId" to tx.memberId.take(128),
                     "memberName" to tx.memberName.take(80),
                     "memberEmail" to normalizedEmail(tx.memberEmail).take(128),
+                    "paymentKind" to safeKind,
+                    "paymentMethod" to safeMethod,
+                    "receivedBy" to tx.receivedBy.trim().take(80),
+                    "investmentId" to tx.investmentId.trim().take(128),
+                    "isReturnable" to tx.isReturnable,
+                    "returnedAmount" to tx.returnedAmount.coerceIn(0L, 1_000_000_000L),
+                    "archived" to tx.archived,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (id in existingTxs) {

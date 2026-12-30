@@ -797,6 +797,9 @@ private fun AuthenticatedSomitiShell(
                                             },
                                             onMemberClick = { member ->
                                                 selectedMemberDetail = member
+                                            },
+                                            onUpdateProfilePhoto = { memberId, b64, onSuccess, onError ->
+                                                viewModel.updateOwnProfilePhoto(memberId, b64, onSuccess, onError)
                                             }
                                         )
                                         AppTab.PAYMENT -> PaymentScreen(
@@ -832,8 +835,8 @@ private fun AuthenticatedSomitiShell(
                                             onOpenRules = { showRulesScreen = true },
                                             onOpenPayment = { currentTab = AppTab.PAYMENT },
                                             onOpenRanking = { showRankingScreen = true },
-                                            onUpdateProfilePhoto = { memberId, b64 ->
-                                                viewModel.updateOwnProfilePhoto(memberId, b64)
+                                            onUpdateProfilePhoto = { memberId, b64, onSuccess, onError ->
+                                                viewModel.updateOwnProfilePhoto(memberId, b64, onSuccess, onError)
                                             }
                                         )
                                     }
@@ -989,8 +992,8 @@ private fun AuthenticatedSomitiShell(
                         showSettingsSheet = false
                         showApprovalsScreen = true
                     },
-                    onUpdateProfilePhoto = { memberId, b64 ->
-                        viewModel.updateOwnProfilePhoto(memberId, b64)
+                    onUpdateProfilePhoto = { memberId, b64, onSuccess, onError ->
+                        viewModel.updateOwnProfilePhoto(memberId, b64, onSuccess, onError)
                     },
                     onChangePassword = { currentPw, newPw, onErr, onSuccess ->
                         viewModel.changeOwnPassword(currentPw, newPw, onErr, onSuccess)
@@ -1264,6 +1267,9 @@ private fun AuthenticatedSomitiShell(
                         viewModel.deleteMember(m) {
                             selectedMemberDetail = null
                         }
+                    },
+                    onUpdateProfilePhoto = { memberId, b64, onSuccess, onError ->
+                        viewModel.updateOwnProfilePhoto(memberId, b64, onSuccess, onError)
                     }
                 )
             }

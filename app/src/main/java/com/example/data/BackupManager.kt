@@ -117,9 +117,17 @@ object SomitiBackupSerializer {
                         put("amount", tx.amount)
                         put("fineAmount", tx.fineAmount)
                         put("dateMillis", tx.dateMillis)
+                        put("submittedAtMillis", tx.submittedAtMillis)
                         put("memberId", tx.memberId)
                         put("memberName", tx.memberName)
                         put("memberEmail", tx.memberEmail)
+                        put("paymentKind", tx.paymentKind)
+                        put("paymentMethod", tx.paymentMethod)
+                        put("receivedBy", tx.receivedBy)
+                        put("investmentId", tx.investmentId)
+                        put("isReturnable", tx.isReturnable)
+                        put("returnedAmount", tx.returnedAmount)
+                        put("archived", tx.archived)
                     })
                 }
             })
@@ -228,17 +236,33 @@ object SomitiBackupSerializer {
         val transactions = root.optJSONArray("transactions")?.let { arr ->
             List(arr.length()) { i ->
                 val o = arr.getJSONObject(i)
+                val txType = o.optString("type", "income").let { if (it == "expense") "expense" else "income" }
+                val defaultKind = if (txType == "expense") "general" else "monthly"
+                val rawKind = o.optString("paymentKind", defaultKind)
+                val safeKind = if (rawKind in setOf("monthly", "advance", "loan", "loan_return", "general", "investment", "late_fine")) {
+                    rawKind
+                } else defaultKind
+                val rawMethod = o.optString("paymentMethod", "")
+                val safeMethod = if (rawMethod in setOf("", "hand_cash", "bank", "bkash", "nagad")) rawMethod else ""
                 LedgerTransaction(
                     id = o.optString("id", ""),
-                    type = o.optString("type", "income").let { if (it == "expense") "expense" else "income" },
+                    type = txType,
                     category = o.optString("category", "অন্যান্য"),
                     title = o.optString("title", ""),
                     amount = o.optLong("amount", 0L).coerceAtLeast(0L),
                     fineAmount = o.optLong("fineAmount", 0L).coerceAtLeast(0L),
                     dateMillis = o.optLong("dateMillis", System.currentTimeMillis()),
+                    submittedAtMillis = o.optLong("submittedAtMillis", 0L).coerceAtLeast(0L),
                     memberId = o.optString("memberId", ""),
                     memberName = o.optString("memberName", ""),
-                    memberEmail = o.optString("memberEmail", "")
+                    memberEmail = o.optString("memberEmail", ""),
+                    paymentKind = safeKind,
+                    paymentMethod = safeMethod,
+                    receivedBy = o.optString("receivedBy", ""),
+                    investmentId = o.optString("investmentId", ""),
+                    isReturnable = o.optBoolean("isReturnable", false),
+                    returnedAmount = o.optLong("returnedAmount", 0L).coerceAtLeast(0L),
+                    archived = o.optBoolean("archived", false)
                 )
             }
         }.orEmpty()

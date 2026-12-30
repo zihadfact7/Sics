@@ -48,6 +48,18 @@ service cloud.firestore {
              exists(/databases/$(database)/documents/approved_users/$(request.auth.uid));
     }
 
+    function isOwnMemberRecord(memberId, memberData) {
+      return isSocietyMember() &&
+             (('linkedUid' in memberData && memberData.linkedUid == request.auth.uid) ||
+              (isVerifiedEmail() &&
+               ('email' in memberData) &&
+               memberData.email is string &&
+               memberData.email != '' &&
+               memberData.email.lower() == request.auth.token.email.lower()) ||
+              ('memberId' in get(/databases/$(database)/documents/approved_users/$(request.auth.uid)).data &&
+               get(/databases/$(database)/documents/approved_users/$(request.auth.uid)).data.memberId == memberId));
+    }
+
     function isValidId(id) {
       return id is string &&
              id.size() >= 1 &&
@@ -355,8 +367,9 @@ service cloud.firestore {
              (!('details' in data) || (data.details is string && data.details.size() <= 2000)) &&
              (!('benefits' in data) || (data.benefits is string && data.benefits.size() <= 1000)) &&
              (!('risks' in data) || (data.risks is string && data.risks.size() <= 1000)) &&
-             (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 240000)) &&
-             (!('docBase64' in data) || (data.docBase64 is string && data.docBase64.size() <= 350000)) &&
+             (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 950000)) &&
+             (!('docBase64' in data) || (data.docBase64 is string && data.docBase64.size() <= 950000)) &&
+             ((('imageBase64' in data) ? data.imageBase64.size() : 0) + (('docBase64' in data) ? data.docBase64.size() : 0) <= 980000) &&
              (!('docName' in data) || (data.docName is string && data.docName.size() <= 120)) &&
              (data.status in allowedStatus) &&
              (!('archived' in data) || data.archived is bool) &&
@@ -532,14 +545,11 @@ service cloud.firestore {
     match /members/{memberId} {
       allow get: if isSignedIn() &&
                     isValidId(memberId) &&
-                    (isAdmin() ||
-                     (isSocietyMember() &&
-                      (('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
-                       (isVerifiedEmail() && ('email' in existing()) && existing().email != '' && existing().email == request.auth.token.email.lower()))));
+                    (isAdmin() || isOwnMemberRecord(memberId, existing()));
       allow list: if isAdmin() ||
                      (isSocietyMember() &&
                       (('linkedUid' in resource.data && resource.data.linkedUid == request.auth.uid) ||
-                       (isVerifiedEmail() && ('email' in resource.data) && resource.data.email != '' && resource.data.email == request.auth.token.email.lower())));
+                       (isVerifiedEmail() && ('email' in resource.data) && resource.data.email is string && resource.data.email != '' && resource.data.email.lower() == request.auth.token.email.lower())));
       allow create: if isAdmin() &&
                        isValidId(memberId) &&
                        incoming().keys().hasAll(['memberCode', 'fullName', 'designation', 'monthlyTarget', 'totalDeposited', 'status', 'createdBy', 'createdAt', 'updatedAt']) &&
@@ -553,10 +563,8 @@ service cloud.firestore {
                         incoming().createdAt == existing().createdAt &&
                         incoming().diff(existing()).affectedKeys().hasOnly(['memberCode', 'fullName', 'email', 'phone', 'phoneKey', 'showPhonePublic', 'address', 'linkedUid', 'designation', 'shareCount', 'monthlyTarget', 'totalDeposited', 'advanceBalance', 'loanToSocietyBalance', 'nidOrBirthReg', 'idDocImageBase64', 'photoBase64', 'status', 'archived', 'note', 'updatedAt']))
                        ||
-                       // Member self-service: strictly photoBase64 + updatedAt ONLY on own profile!
-                       (isSocietyMember() &&
-                        (('linkedUid' in existing() && existing().linkedUid == request.auth.uid) ||
-                         (isVerifiedEmail() && ('email' in existing()) && existing().email != '' && existing().email == request.auth.token.email.lower())) &&
+                       // Admin or Member self-service fast-path: strictly photoBase64 + updatedAt ONLY!
+                       ((isAdmin() || isOwnMemberRecord(memberId, existing())) &&
                         incoming().diff(existing()).affectedKeys().hasOnly(['photoBase64', 'updatedAt']) &&
                         incoming().photoBase64 is string &&
                         incoming().photoBase64.size() <= 140000 &&
@@ -733,15 +741,10 @@ service cloud.firestore {
                         incoming().memberId == memberId &&
                         isValidPublicMember(incoming()))
                        ||
-                       // Member self-service: strictly sync own photoBase64 + updatedAt ONLY!
-                       (isSocietyMember() &&
-                        exists(/databases/$(database)/documents/members/$(memberId)) &&
-                        (('linkedUid' in get(/databases/$(database)/documents/members/$(memberId)).data &&
-                          get(/databases/$(database)/documents/members/$(memberId)).data.linkedUid == request.auth.uid) ||
-                         (isVerifiedEmail() &&
-                          ('email' in get(/databases/$(database)/documents/members/$(memberId)).data) &&
-                          get(/databases/$(database)/documents/members/$(memberId)).data.email != '' &&
-                          get(/databases/$(database)/documents/members/$(memberId)).data.email == request.auth.token.email.lower())) &&
+                       // Admin or Member self-service: strictly sync photoBase64 + updatedAt ONLY!
+                       ((isAdmin() ||
+                         (exists(/databases/$(database)/documents/members/$(memberId)) &&
+                          isOwnMemberRecord(memberId, get(/databases/$(database)/documents/members/$(memberId)).data))) &&
                         incoming().diff(existing()).affectedKeys().hasOnly(['photoBase64', 'updatedAt']) &&
                         incoming().photoBase64 is string &&
                         incoming().photoBase64.size() <= 140000 &&

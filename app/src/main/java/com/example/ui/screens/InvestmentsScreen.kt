@@ -141,7 +141,9 @@ fun InvestmentsScreen(
         if (uri != null && payload != null) {
             try {
                 val bytes = Base64.decode(payload.second, Base64.DEFAULT)
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                val out = context.contentResolver.openOutputStream(uri)
+                    ?: error("Output stream unavailable")
+                out.use { it.write(bytes) }
                 Toast.makeText(
                     context,
                     if (s.language == AppLanguage.EN) "Document saved!" else "ডকুমেন্ট সংরক্ষণ হয়েছে!",
@@ -569,7 +571,11 @@ private fun InvestmentEditorSheet(
             OutlinedTextField(
                 value = seller,
                 onValueChange = { seller = it },
-                label = { Text(if (s.language == AppLanguage.EN) "Owner / Seller Name" else "জমির মালিক / বিক্রেতার নাম") },
+                label = { Text(if (s.language == AppLanguage.EN) "Owner / Seller Name *" else "জমির মালিক / বিক্রেতার নাম *") },
+                isError = title.isNotBlank() && (amount.toLongOrNull() ?: 0L) > 0L && seller.isBlank(),
+                supportingText = if (title.isNotBlank() && (amount.toLongOrNull() ?: 0L) > 0L && seller.isBlank()) {
+                    { Text(if (isEn) "Owner / Seller name is required" else "মালিক বা বিক্রেতার নাম আবশ্যক") }
+                } else null,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -632,8 +638,22 @@ private fun InvestmentEditorSheet(
                 }
             }
 
+            val combinedImageLen = agrB64.length + ownerB64.length + extraB64.length
+            val overImageLimit = combinedImageLen > 940_000
+            if (overImageLimit) {
+                Text(
+                    text = if (isEn) {
+                        "Combined attachments exceed the 1 MB limit. Please replace one image with a smaller file."
+                    } else {
+                        "তিনটি ছবির সম্মিলিত আকার ১ MB সীমা ছাড়িয়ে গেছে। অনুগ্রহ করে একটি ছবি ছোট করে দিন।"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
             Button(
-                enabled = !isBusy && title.isNotBlank() && (amount.toLongOrNull() ?: 0L) > 0L,
+                enabled = !isBusy && !overImageLimit && title.isNotBlank() && seller.isNotBlank() && (amount.toLongOrNull() ?: 0L) > 0L,
                 onClick = {
                     onSave(
                         type, title.trim(), amount.toLongOrNull() ?: 0L, seller.trim(), details.trim(),

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -138,7 +139,12 @@ fun MyAccountScreen(
     onOpenRules: () -> Unit = {},
     onOpenPayment: () -> Unit,
     onOpenRanking: () -> Unit,
-    onUpdateProfilePhoto: (memberId: String, photoBase64: String) -> Unit = { _, _ -> }
+    onUpdateProfilePhoto: (
+        memberId: String,
+        photoBase64: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> }
 ) {
     val s = LocalAppStrings.current
     val appColors = LocalAppColors.current
@@ -152,6 +158,8 @@ fun MyAccountScreen(
 
     val scope = rememberCoroutineScope()
     var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isSavingPhoto by remember { mutableStateOf(false) }
+    var photoSaveError by remember { mutableStateOf<String?>(null) }
 
     val photoBitmap = remember(ownMember?.photoBase64) {
         decodeBase64ToBitmap(ownMember?.photoBase64.orEmpty())
@@ -160,12 +168,30 @@ fun MyAccountScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         val memberId = ownMember?.id.orEmpty()
-        if (uri != null && memberId.isNotBlank()) {
+        if (uri != null) {
+            if (memberId.isBlank()) {
+                Toast.makeText(
+                    context,
+                    if (isEn) "Member profile not linked yet. Contact admin."
+                    else "সদস্য প্রোফাইল এখনও লিঙ্ক হয়নি। অ্যাডমিনের সাথে যোগাযোগ করুন।",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@rememberLauncherForActivityResult
+            }
             scope.launch {
+                photoSaveError = null
                 val res = withContext(Dispatchers.IO) {
                     decodeSampledBitmapFromUri(context, uri, maxDim = 1280)
                 }
-                res.onSuccess { bmp -> pendingCropBitmap = bmp }
+                res.onSuccess { bmp ->
+                    pendingCropBitmap = bmp
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.localizedMessage ?: if (isEn) "Could not load photo." else "ছবি লোড করা যায়নি।",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }
@@ -407,20 +433,46 @@ fun MyAccountScreen(
                                         if (ownMember != null) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Icon(
-                                                    Icons.Outlined.Badge,
-                                                    contentDescription = null,
-                                                    tint = Color.White.copy(alpha = 0.65f),
-                                                    modifier = Modifier.size(12.dp)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.Badge,
+                                                        contentDescription = null,
+                                                        tint = Color.White.copy(alpha = 0.65f),
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = "ID: ${ownMember.memberCode.ifBlank { notAvailable }}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White.copy(alpha = 0.78f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "•",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White.copy(alpha = 0.4f)
                                                 )
                                                 Text(
-                                                    text = "ID: ${ownMember.memberCode.ifBlank { notAvailable }}",
+                                                    text = if (isEn) "Change photo" else "ছবি পরিবর্তন",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = Color.White.copy(alpha = 0.78f),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = HeroChampagne,
                                                     maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable {
+                                                            memberPhotoPicker.launch(
+                                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                            )
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                        .testTag("my_account_change_photo_link")
                                                 )
                                             }
                                         }
@@ -1229,12 +1281,41 @@ fun MyAccountScreen(
             outputSizePx = 256,
             maxBytes = 90_000,
             maxBase64Len = 135_000,
-            onDismiss = { pendingCropBitmap = null },
-            onCropped = { encoded ->
+            isSaving = isSavingPhoto,
+            externalError = photoSaveError,
+            onChangeImage = {
+                photoSaveError = null
                 pendingCropBitmap = null
-                if (memberId.isNotBlank()) {
-                    onUpdateProfilePhoto(memberId, encoded)
+                memberPhotoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onDismiss = {
+                if (!isSavingPhoto) {
+                    photoSaveError = null
+                    pendingCropBitmap = null
                 }
+            },
+            onCropped = { encoded ->
+                if (memberId.isBlank()) {
+                    photoSaveError = if (isEn) "Member profile not found." else "সদস্য প্রোফাইল পাওয়া যায়নি।"
+                    return@ProfileImageCropDialog
+                }
+                isSavingPhoto = true
+                photoSaveError = null
+                onUpdateProfilePhoto(
+                    memberId,
+                    encoded,
+                    {
+                        isSavingPhoto = false
+                        photoSaveError = null
+                        pendingCropBitmap = null
+                    },
+                    { errMsg ->
+                        isSavingPhoto = false
+                        photoSaveError = errMsg
+                    }
+                )
             }
         )
     }

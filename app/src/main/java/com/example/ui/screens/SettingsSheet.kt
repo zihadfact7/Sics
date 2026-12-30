@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -78,6 +79,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,11 +109,16 @@ import com.example.data.formatLocalizedDate
 import com.example.ui.components.AnimatedHeaderDivider
 import com.example.ui.components.AppMotion
 import com.example.ui.components.DeveloperCard
+import com.example.ui.components.ProfileImageCropDialog
+import com.example.ui.components.decodeSampledBitmapFromUri
 import com.example.ui.components.pressBounce
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.LocalAppColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -152,7 +159,12 @@ fun SocietySettingsSheet(
     onOpenPayment: () -> Unit = {},
     onOpenPolls: () -> Unit = {},
     onOpenApprovals: () -> Unit = {},
-    onUpdateProfilePhoto: (memberId: String, photoBase64: String) -> Unit = { _, _ -> },
+    onUpdateProfilePhoto: (
+        memberId: String,
+        photoBase64: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit = { _, _, _, _ -> },
     onChangePassword: (current: String, newPass: String, onError: (String) -> Unit, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
     onBuildBackupJson: () -> Pair<String, BackupStats> = { "" to BackupStats(0L, "", 0, 0, 0, 0, 0, 0, false) },
     onRestoreBackup: (ParsedBackup) -> Unit = {},
@@ -187,44 +199,56 @@ fun SocietySettingsSheet(
         expandedSection = if (expandedSection == section) SettingsSection.NONE else section
     }
 
+    val scope = rememberCoroutineScope()
+    var pendingProfileCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isSavingProfilePhoto by remember { mutableStateOf(false) }
+    var profilePhotoError by remember { mutableStateOf<String?>(null) }
+    var pendingLogoCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
     // Zero-permission Android Photo Picker (society logo upload for Admin only)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            encodeLogoUriToBase64(context, uri)
-                .onSuccess { encoded ->
-                    pendingLogoBase64 = encoded
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    decodeSampledBitmapFromUri(context, uri, maxDim = 1280)
+                }
+                res.onSuccess { bmp ->
+                    pendingLogoCropBitmap = bmp
                     errorText = null
-                    onStatusMessage(
-                        if (isEn) "Logo selected. Tap Save to apply."
-                        else "লোগো নির্বাচন হয়েছে। সংরক্ষণ করতে সেভ চাপুন।"
-                    )
+                }.onFailure { err ->
+                    errorText = err.localizedMessage ?: if (isEn) "Could not load logo." else "লোগো নির্বাচন করা যায়নি।"
                 }
-                .onFailure { err ->
-                    errorText = err.localizedMessage ?: "লোগো নির্বাচন করা যায়নি।"
-                }
+            }
         }
     }
 
-    // Zero-permission Photo Picker for member's OWN profile picture ONLY
+    // Zero-permission Photo Picker for member's OWN profile picture ONLY (opens Crop -> Preview -> Save)
     val memberPhotoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         val memberId = ownMember?.id.orEmpty()
-        if (uri != null && memberId.isNotBlank()) {
-            encodeImageUriToBase64(
-                context = context,
-                uri = uri,
-                maxDim = 256,
-                maxBytes = 90_000,
-                maxBase64Len = 135_000
-            ).onSuccess { encoded ->
-                onUpdateProfilePhoto(memberId, encoded)
-            }.onFailure { err ->
+        if (uri != null) {
+            if (memberId.isBlank()) {
                 onStatusMessage(
-                    err.localizedMessage ?: if (isEn) "Could not select photo." else "ছবি নির্বাচন করা যায়নি।"
+                    if (isEn) "Member profile not linked yet. Contact admin."
+                    else "সদস্য প্রোফাইল এখনও লিঙ্ক হয়নি। অ্যাডমিনের সাথে যোগাযোগ করুন।"
                 )
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                profilePhotoError = null
+                val res = withContext(Dispatchers.IO) {
+                    decodeSampledBitmapFromUri(context, uri, maxDim = 1280)
+                }
+                res.onSuccess { bmp ->
+                    pendingProfileCropBitmap = bmp
+                }.onFailure { err ->
+                    onStatusMessage(
+                        err.localizedMessage ?: if (isEn) "Could not load photo." else "ছবি নির্বাচন করা যায়নি।"
+                    )
+                }
             }
         }
     }
@@ -368,7 +392,7 @@ fun SocietySettingsSheet(
                                 modifier = Modifier
                                     .size(52.dp)
                                     .then(
-                                        if (!isAdmin && ownMember != null) {
+                                        if (ownMember != null) {
                                             Modifier
                                                 .pressBounce(0.94f)
                                                 .clickable {
@@ -409,7 +433,7 @@ fun SocietySettingsSheet(
                                         }
                                     }
                                 }
-                                if (!isAdmin && ownMember != null) {
+                                if (ownMember != null) {
                                     Surface(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.primary,
@@ -467,12 +491,22 @@ fun SocietySettingsSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (!isAdmin && ownMember != null) {
+                                if (ownMember != null) {
                                     Text(
-                                        text = if (isEn) "Tap photo to update profile picture"
-                                        else "ছবি পরিবর্তন করতে ছবিতে ট্যাপ করুন",
+                                        text = if (isEn) "Tap photo to crop & update"
+                                        else "ছবি ক্রপ ও পরিবর্তন করতে ট্যাপ করুন",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                memberPhotoLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            }
+                                            .padding(vertical = 2.dp)
+                                            .testTag("settings_change_photo_text")
                                     )
                                 }
                             }
@@ -974,6 +1008,80 @@ fun SocietySettingsSheet(
                 TextButton(onClick = { pendingRestore = null }) {
                     Text(if (isEn) "Cancel" else "বাতিল")
                 }
+            }
+        )
+    }
+
+    pendingProfileCropBitmap?.let { cropSource ->
+        val memberId = ownMember?.id.orEmpty()
+        ProfileImageCropDialog(
+            sourceBitmap = cropSource,
+            isEn = isEn,
+            outputSizePx = 256,
+            maxBytes = 90_000,
+            maxBase64Len = 135_000,
+            isSaving = isSavingProfilePhoto,
+            externalError = profilePhotoError,
+            onChangeImage = {
+                profilePhotoError = null
+                pendingProfileCropBitmap = null
+                memberPhotoLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onDismiss = {
+                if (!isSavingProfilePhoto) {
+                    profilePhotoError = null
+                    pendingProfileCropBitmap = null
+                }
+            },
+            onCropped = { encoded ->
+                if (memberId.isBlank()) {
+                    profilePhotoError = if (isEn) "Member profile not found." else "সদস্য প্রোফাইল পাওয়া যায়নি।"
+                    return@ProfileImageCropDialog
+                }
+                isSavingProfilePhoto = true
+                profilePhotoError = null
+                onUpdateProfilePhoto(
+                    memberId,
+                    encoded,
+                    {
+                        isSavingProfilePhoto = false
+                        profilePhotoError = null
+                        pendingProfileCropBitmap = null
+                    },
+                    { errMsg ->
+                        isSavingProfilePhoto = false
+                        profilePhotoError = errMsg
+                    }
+                )
+            }
+        )
+    }
+
+    pendingLogoCropBitmap?.let { logoSource ->
+        ProfileImageCropDialog(
+            sourceBitmap = logoSource,
+            isEn = isEn,
+            outputSizePx = 256,
+            maxBytes = 180_000,
+            maxBase64Len = 290_000,
+            confirmLabel = if (isEn) "Use Logo" else "লোগো ব্যবহার করুন",
+            onChangeImage = {
+                pendingLogoCropBitmap = null
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onDismiss = { pendingLogoCropBitmap = null },
+            onCropped = { encoded ->
+                pendingLogoBase64 = encoded
+                pendingLogoCropBitmap = null
+                errorText = null
+                onStatusMessage(
+                    if (isEn) "Logo cropped. Tap Save to apply."
+                    else "লোগো ক্রপ হয়েছে। সংরক্ষণ করতে সেভ চাপুন।"
+                )
             }
         )
     }

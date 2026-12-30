@@ -266,8 +266,19 @@ class SomitiViewModel(
                     } else {
                         flowOf(null)
                     }
-                    combine(byUid, byEmail) { uidMember, emailMember ->
-                        val resolved = uidMember ?: emailMember
+                    val byApprovedId = repository.observeOwnApprovedMemberId(currentUserId)
+                        .flatMapLatest { memberId ->
+                            if (memberId.isNotBlank()) repository.observeOwnMemberById(memberId)
+                            else flowOf(null)
+                        }
+                        .catch { error ->
+                            val fsErr = error.findFirestoreError()
+                            if (fsErr == null && error is CancellationException) throw error
+                            Log.w(TAG, "Error observing own member by approved ID", fsErr ?: error)
+                            emit(null)
+                        }
+                    combine(byUid, byEmail, byApprovedId) { uidMember, emailMember, approvedMember ->
+                        val resolved = uidMember ?: emailMember ?: approvedMember
                         UiState.Success(if (resolved != null) listOf(resolved) else emptyList()) as UiState<List<Member>>
                     }
                 }
@@ -280,18 +291,18 @@ class SomitiViewModel(
             initialValue = UiState.Loading
         )
 
-    val ownMemberProfile: StateFlow<Member?> = membersState
-        .map { state ->
-            if (state is UiState.Success) {
-                state.data.firstOrNull { it.linkedUid == currentUserId }
-                    ?: state.data.firstOrNull {
-                        currentUserEmail.isNotBlank() &&
-                            it.email.equals(currentUserEmail, ignoreCase = true)
-                    }
-            } else {
-                null
-            }
+    val ownMemberProfile: StateFlow<Member?> = combine(userRole, membersState) { role, state ->
+        if (state is UiState.Success) {
+            state.data.firstOrNull { it.linkedUid == currentUserId }
+                ?: state.data.firstOrNull {
+                    currentUserEmail.isNotBlank() &&
+                        it.email.equals(currentUserEmail, ignoreCase = true)
+                }
+                ?: if (role == UserRole.MEMBER) state.data.firstOrNull() else null
+        } else {
+            null
         }
+    }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
@@ -395,8 +406,10 @@ class SomitiViewModel(
         var loansReturned = 0L
         var incomeCount = 0
         var expenseCount = 0
+        var investmentCount = 0
         var computedMonthCollected = 0L
         var computedMonthExpense = 0L
+        var computedMonthInvestment = 0L
         var activeTxCount = 0
 
         transactions.forEach { tx ->
@@ -414,12 +427,15 @@ class SomitiViewModel(
                 } else if (inCurrentMonth && !tx.lateFineType) {
                     computedMonthCollected += tx.savingsOnlyAmount
                 }
+            } else if (tx.investmentEntry) {
+                // Strictly separate Current Investment from Project Expense
+                txInvestment += tx.amount
+                investmentCount++
+                if (inCurrentMonth) computedMonthInvestment += tx.amount
             } else {
+                // Strictly Project / General Expense only
                 txExpense += tx.amount
                 expenseCount++
-                if (tx.paymentKind == "investment") {
-                    txInvestment += tx.amount
-                }
                 if (inCurrentMonth) computedMonthExpense += tx.amount
             }
         }
@@ -483,9 +499,10 @@ class SomitiViewModel(
             totalIncome = totalIncome,
             totalExpense = totalExpense,
             totalInvestment = txInvestment,
-            currentBalance = totalIncome - totalExpense,
+            currentBalance = totalIncome - totalExpense - txInvestment,
             incomeCount = incomeCount,
             expenseCount = expenseCount,
+            investmentCount = investmentCount,
             totalTransactionsCount = activeTxCount,
             openingDeposit = openingDeposit,
             openingExpense = openingExpense,
@@ -494,6 +511,7 @@ class SomitiViewModel(
             thisMonthCollected = thisMonthCollected,
             thisMonthDue = societyMonthlyDue,
             thisMonthExpense = thisMonthExpense,
+            thisMonthInvestment = computedMonthInvestment,
             totalLoansReturnable = (loansGiven - loansReturned).coerceAtLeast(0L),
             isDueSocietyWide = true
         )
@@ -1787,9 +1805,13 @@ class SomitiViewModel(
     fun updateOwnProfilePhoto(
         memberId: String,
         photoBase64: String,
-        onComplete: () -> Unit = {}
+        onComplete: () -> Unit = {},
+        onError: (String) -> Unit = {}
     ) {
-        val ext = extensionsRepository ?: return
+        val ext = extensionsRepository ?: run {
+            onError("সার্ভার সংযোগ পাওয়া যায়নি। আবার চেষ্টা করুন।")
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             val res = ext.updateOwnProfilePhoto(memberId, photoBase64)
@@ -1798,7 +1820,9 @@ class SomitiViewModel(
                 _events.tryEmit("প্রোফাইল ছবি সফলভাবে আপডেট হয়েছে।")
                 onComplete()
             }.onFailure { err ->
-                _events.tryEmit(err.localizedMessage ?: "ছবি আপডেট করা যায়নি।")
+                val msg = err.localizedMessage ?: "ছবি আপডেট করা যায়নি।"
+                _events.tryEmit(msg)
+                onError(msg)
             }
         }
     }

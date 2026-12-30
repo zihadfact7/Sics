@@ -111,13 +111,21 @@ fun FundManagementDashboardCard(
     val lang = s.language
     val monthLabel = remember(lang) { formatLocalizedMonthYear(System.currentTimeMillis(), lang) }
 
-    val overallBase = (summary.totalIncome).coerceAtLeast(0L)
+    val outflowTotal = summary.totalExpense + summary.totalInvestment
+    val overallBase = maxOf(summary.totalIncome, outflowTotal).coerceAtLeast(0L)
     val expenseRatioTarget = when {
-        overallBase <= 0L && summary.totalExpense <= 0L -> 0f
-        overallBase <= 0L -> 1f
+        overallBase <= 0L -> 0f
         else -> (summary.totalExpense.toFloat() / overallBase.toFloat()).coerceIn(0f, 1f)
     }
-    val remainingRatioTarget = if (overallBase <= 0L && summary.totalExpense <= 0L) 0f else (1f - expenseRatioTarget).coerceIn(0f, 1f)
+    val investmentRatioTarget = when {
+        overallBase <= 0L -> 0f
+        else -> (summary.totalInvestment.toFloat() / overallBase.toFloat()).coerceIn(0f, 1f)
+    }
+    val remainingRatioTarget = when {
+        overallBase <= 0L -> 0f
+        summary.totalIncome <= outflowTotal -> 0f
+        else -> ((summary.totalIncome - outflowTotal).toFloat() / overallBase.toFloat()).coerceIn(0f, 1f)
+    }
 
     val animatedRemaining by animateFloatAsState(
         targetValue = remainingRatioTarget,
@@ -128,6 +136,11 @@ fun FundManagementDashboardCard(
         targetValue = expenseRatioTarget,
         animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
         label = "fund_expense_sweep"
+    )
+    val animatedInvestment by animateFloatAsState(
+        targetValue = investmentRatioTarget,
+        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        label = "fund_investment_sweep"
     )
 
     val monthlyTotal = summary.thisMonthCollected + summary.thisMonthDue
@@ -235,7 +248,7 @@ fun FundManagementDashboardCard(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            val txCount = formatDigits((summary.incomeCount + summary.expenseCount).toString(), lang)
+                            val txCount = formatDigits(summary.totalTransactionsCount.toString(), lang)
                             Text(
                                 text = "$txCount ${s.entriesSuffix}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -253,6 +266,10 @@ fun FundManagementDashboardCard(
                                 MiniLegendDot(
                                     color = FundCoralAccent,
                                     label = s.projectExpenseOverall
+                                )
+                                MiniLegendDot(
+                                    color = HeroChampagne,
+                                    label = s.currentInvestmentsTitle
                                 )
                             }
                         }
@@ -292,25 +309,44 @@ fun FundManagementDashboardCard(
                                     size = arcSize,
                                     style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                                 )
-                                val gapDeg = if (animatedRemaining > 0.02f && animatedExpense > 0.02f) 4f else 0f
+                                val visibleSegments = listOf(animatedRemaining, animatedExpense, animatedInvestment).count { it > 0.02f }
+                                val gapDeg = if (visibleSegments > 1) 4f else 0f
+                                var startAngle = -90f
                                 // Remaining Fund arc (Mint)
                                 if (animatedRemaining > 0f) {
+                                    val sweep = 360f * animatedRemaining
                                     drawArc(
                                         color = FundGreenAccent,
-                                        startAngle = -90f,
-                                        sweepAngle = (360f * animatedRemaining - gapDeg).coerceAtLeast(1f),
+                                        startAngle = startAngle,
+                                        sweepAngle = (sweep - gapDeg).coerceAtLeast(1f),
                                         useCenter = false,
                                         topLeft = topLeft,
                                         size = arcSize,
                                         style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                                     )
+                                    startAngle += sweep
                                 }
-                                // Project Expense arc (Coral)
+                                // Project Expense arc (Coral — strictly excluding investments)
                                 if (animatedExpense > 0f) {
+                                    val sweep = 360f * animatedExpense
                                     drawArc(
                                         color = FundCoralAccent,
-                                        startAngle = -90f + 360f * animatedRemaining,
-                                        sweepAngle = (360f * animatedExpense - gapDeg).coerceAtLeast(1f),
+                                        startAngle = startAngle,
+                                        sweepAngle = (sweep - gapDeg).coerceAtLeast(1f),
+                                        useCenter = false,
+                                        topLeft = topLeft,
+                                        size = arcSize,
+                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                                    )
+                                    startAngle += sweep
+                                }
+                                // Current Investment arc (Champagne Gold — strictly separate)
+                                if (animatedInvestment > 0f) {
+                                    val sweep = 360f * animatedInvestment
+                                    drawArc(
+                                        color = HeroChampagne,
+                                        startAngle = startAngle,
+                                        sweepAngle = (sweep - gapDeg).coerceAtLeast(1f),
                                         useCenter = false,
                                         topLeft = topLeft,
                                         size = arcSize,
@@ -716,7 +752,7 @@ fun EditFundSummarySheet(
 
     val desiredDeposit = totalDepositText.toLongOrNull() ?: 0L
     val desiredExpense = totalExpenseText.toLongOrNull() ?: 0L
-    val previewBalance = desiredDeposit - desiredExpense
+    val previewBalance = desiredDeposit - desiredExpense - summary.totalInvestment
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -795,6 +831,45 @@ fun EditFundSummarySheet(
                     .fillMaxWidth()
                     .testTag("edit_fund_expense_input")
             )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.42f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = s.currentInvestmentsTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = if (lang == AppLanguage.EN) {
+                                "Tracked separately from Project Expense"
+                            } else {
+                                "প্রকল্প ব্যয় থেকে সম্পূর্ণ আলাদা হিসাব"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                        )
+                    }
+                    Text(
+                        text = formatMoney(summary.totalInvestment, lang),
+                        style = MaterialTheme.typography.titleMedium.numeric(),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
 
             Text(
                 text = s.openingAdjustmentNote,

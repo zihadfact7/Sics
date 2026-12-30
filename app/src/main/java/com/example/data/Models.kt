@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import android.util.LruCache
@@ -192,6 +194,13 @@ data class LedgerTransaction(
 ) {
     val incomeType: Boolean get() = type == "income"
     val loanType: Boolean get() = paymentKind == "loan" || paymentKind == "loan_return"
+    val investmentEntry: Boolean
+        get() = !incomeType && (
+            paymentKind == "investment" ||
+                investmentId.isNotBlank() ||
+                category.trim() == "বিনিয়োগ ব্যয়" ||
+                category.trim().equals("Investment Expense", ignoreCase = true)
+            )
     val lateFineType: Boolean
         get() = paymentKind == "late_fine" ||
             category == "জরিমানা আদায়" ||
@@ -356,6 +365,7 @@ data class FundSummary(
     val currentBalance: Long = 0L,
     val incomeCount: Int = 0,
     val expenseCount: Int = 0,
+    val investmentCount: Int = 0,
     val totalTransactionsCount: Int = 0,
     val openingDeposit: Long = 0L,
     val openingExpense: Long = 0L,
@@ -364,6 +374,7 @@ data class FundSummary(
     val thisMonthCollected: Long = 0L,
     val thisMonthDue: Long = 0L,
     val thisMonthExpense: Long = 0L,
+    val thisMonthInvestment: Long = 0L,
     val totalLoansReturnable: Long = 0L,
     val isDueSocietyWide: Boolean = true
 )
@@ -1049,10 +1060,48 @@ fun encodeImageUriToBase64(
     maxBytes: Int,
     maxBase64Len: Int
 ): Result<String> = try {
+    val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    val boundsStream = context.contentResolver.openInputStream(uri)
+        ?: return Result.failure(IllegalStateException("ছবিটি পড়া সম্ভব হয়নি।"))
+    boundsStream.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+    if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+        return Result.failure(IllegalStateException("বৈধ ছবি ফাইল নির্বাচন করুন।"))
+    }
+
+    var sampleSize = 1
+    val srcMax = max(boundsOpts.outWidth, boundsOpts.outHeight)
+    while (srcMax / (sampleSize * 2) >= maxDim && srcMax > 0) {
+        sampleSize *= 2
+    }
+
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
     val input = context.contentResolver.openInputStream(uri)
         ?: return Result.failure(IllegalStateException("ছবিটি পড়া সম্ভব হয়নি।"))
-    val original = input.use { BitmapFactory.decodeStream(it) }
+    val decoded = input.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
         ?: return Result.failure(IllegalStateException("বৈধ ছবি ফাইল নির্বাচন করুন।"))
+
+    val rotationDegrees = try {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val exif = ExifInterface(stream)
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } ?: 0f
+    } catch (_: Exception) {
+        0f
+    }
+
+    val original = if (rotationDegrees != 0f) {
+        val m = Matrix().apply { postRotate(rotationDegrees) }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+        if (rotated != decoded) decoded.recycle()
+        rotated
+    } else {
+        decoded
+    }
 
     val maxSide = max(original.width, original.height)
     val scaled = if (maxSide > maxDim) {

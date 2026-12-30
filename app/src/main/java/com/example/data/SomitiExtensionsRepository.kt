@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.util.Log
 import com.example.security.PasswordHasher
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -217,6 +218,12 @@ class SomitiExtensionsRepository(
             require(cleanSeller.isNotEmpty()) { "মালিক বা ব্যক্তির নাম লিখুন।" }
             require(amount in 1L..1_000_000_000L) { "সঠিক টাকার পরিমাণ দিন।" }
             val safeType = if (investmentType in InvestmentTypes.all) investmentType else InvestmentTypes.OTHER
+            require(agreementDocBase64.length <= 450_000) { "চুক্তিপত্রের ছবির আকার বেশি বড়। অনুগ্রহ করে ছোট ছবি নির্বাচন করুন।" }
+            require(ownerPhotoBase64.length <= 180_000) { "মালিকের ছবির আকার বেশি বড়। অনুগ্রহ করে ছোট ছবি নির্বাচন করুন।" }
+            require(extraDocBase64.length <= 350_000) { "অতিরিক্ত দলিলের ছবির আকার বেশি বড়। অনুগ্রহ করে ছোট ছবি নির্বাচন করুন।" }
+            require(agreementDocBase64.length + ownerPhotoBase64.length + extraDocBase64.length <= 940_000) {
+                "তিনটি ছবির সম্মিলিত আকার ১ MB সীমার কাছাকাছি হয়ে গেছে। অনুগ্রহ করে একটি ছবি ছোট বা কমিয়ে দিন।"
+            }
 
             val ref = if (existing == null || existing.id.isBlank()) {
                 db.collection(COL_INVESTMENTS).document()
@@ -232,10 +239,10 @@ class SomitiExtensionsRepository(
                     "amount" to amount,
                     "sellerName" to cleanSeller,
                     "details" to details.trim().take(2000),
-                    "agreementDocBase64" to agreementDocBase64.take(450_000),
+                    "agreementDocBase64" to agreementDocBase64,
                     "agreementDocName" to agreementDocName.trim().take(120),
-                    "ownerPhotoBase64" to ownerPhotoBase64.take(180_000),
-                    "extraDocBase64" to extraDocBase64.take(350_000),
+                    "ownerPhotoBase64" to ownerPhotoBase64,
+                    "extraDocBase64" to extraDocBase64,
                     "extraDocName" to extraDocName.trim().take(120),
                     "dateMillis" to dateMillis.coerceAtLeast(1L),
                     "archived" to false,
@@ -272,15 +279,33 @@ class SomitiExtensionsRepository(
                         "amount" to amount,
                         "sellerName" to cleanSeller,
                         "details" to details.trim().take(2000),
-                        "agreementDocBase64" to agreementDocBase64.take(450_000),
+                        "agreementDocBase64" to agreementDocBase64,
                         "agreementDocName" to agreementDocName.trim().take(120),
-                        "ownerPhotoBase64" to ownerPhotoBase64.take(180_000),
-                        "extraDocBase64" to extraDocBase64.take(350_000),
+                        "ownerPhotoBase64" to ownerPhotoBase64,
+                        "extraDocBase64" to extraDocBase64,
                         "extraDocName" to extraDocName.trim().take(120),
                         "dateMillis" to dateMillis.coerceAtLeast(1L),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+                // Keep linked investment transaction(s) in sync with edited title, amount & date
+                val linkedTxs = db.collection("transactions")
+                    .whereEqualTo("investmentId", ref.id)
+                    .get().await()
+                linkedTxs.documents.forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "type" to "expense",
+                            "category" to "বিনিয়োগ ব্যয়",
+                            "title" to cleanTitle,
+                            "amount" to amount,
+                            "dateMillis" to dateMillis.coerceAtLeast(1L),
+                            "paymentKind" to "investment",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
             }
             batch.commit().await()
             Result.success(Unit)
@@ -368,6 +393,14 @@ class SomitiExtensionsRepository(
                 db.collection(COL_PROPOSED_INVESTMENTS).document(existing.id)
             }
 
+            val cleanImg = imageBase64.trim()
+            val cleanDoc = docBase64.trim()
+            require(cleanImg.length <= 950_000) { "ছবিটি ১ এমবি-এর বেশি বড়, অনুগ্রহ করে ছোট ছবি নির্বাচন করুন।" }
+            require(cleanDoc.length <= 950_000) { "ডকুমেন্টটি ১ এমবি-এর বেশি বড়, অনুগ্রহ করে ছোট ফাইল নির্বাচন করুন।" }
+            require(cleanImg.length + cleanDoc.length <= 980_000) {
+                "ছবি ও ডকুমেন্ট মিলিয়ে মোট আকার ১ এমবি-এর বেশি হয়ে গেছে। ছোট ছবি ব্যবহার করুন।"
+            }
+
             if (existing == null || existing.id.isBlank()) {
                 ref.set(
                     mapOf(
@@ -380,8 +413,8 @@ class SomitiExtensionsRepository(
                         "details" to details.trim().take(2000),
                         "benefits" to benefits.trim().take(1000),
                         "risks" to risks.trim().take(1000),
-                        "imageBase64" to imageBase64.take(240_000),
-                        "docBase64" to docBase64.take(350_000),
+                        "imageBase64" to cleanImg,
+                        "docBase64" to cleanDoc,
                         "docName" to docName.trim().take(120),
                         "status" to safeStatus,
                         "archived" to false,
@@ -402,8 +435,8 @@ class SomitiExtensionsRepository(
                         "details" to details.trim().take(2000),
                         "benefits" to benefits.trim().take(1000),
                         "risks" to risks.trim().take(1000),
-                        "imageBase64" to imageBase64.take(240_000),
-                        "docBase64" to docBase64.take(350_000),
+                        "imageBase64" to cleanImg,
+                        "docBase64" to cleanDoc,
                         "docName" to docName.trim().take(120),
                         "status" to safeStatus,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -521,13 +554,18 @@ class SomitiExtensionsRepository(
         val savingsAmount = tx.savingsOnlyAmount
         if (tx.incomeType && tx.memberId.isNotBlank() && !tx.loanType && !tx.lateFineType && savingsAmount > 0L) {
             val delta = if (archived) -savingsAmount else savingsAmount
-            batch.update(
-                db.collection("members").document(tx.memberId),
-                mapOf(
-                    "totalDeposited" to FieldValue.increment(delta),
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val memberRef = db.collection("members").document(tx.memberId)
+            val memberSnap = memberRef.get().await()
+            if (memberSnap.exists()) {
+                val safeMemberTotal = ((memberSnap.getLong("totalDeposited") ?: 0L) + delta).coerceAtLeast(0L)
+                batch.update(
+                    memberRef,
+                    mapOf(
+                        "totalDeposited" to safeMemberTotal,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            )
+            }
             val pubRef = db.collection(COL_PUBLIC_MEMBERS).document(tx.memberId)
             val pubSnap = pubRef.get().await()
             if (pubSnap.exists()) {
@@ -662,18 +700,20 @@ class SomitiExtensionsRepository(
         }
     }
 
-    // --- 8. Member Self Profile Picture Update ONLY (no other field allowed!) ---
+    // --- 8. Member / Admin Profile Picture Update ONLY (photoBase64 + updatedAt) ---
     suspend fun updateOwnProfilePhoto(
         memberId: String,
         photoBase64: String
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = try {
+        requireUserId()
         require(memberId.isNotBlank()) { "সদস্যের তথ্য পাওয়া যায়নি।" }
-        val safePhoto = photoBase64.take(140_000)
-        require(safePhoto.isNotBlank()) { "একটি বৈধ ছবি নির্বাচন করুন।" }
+        val cleanPhoto = photoBase64.trim()
+        require(cleanPhoto.isNotBlank()) { "একটি বৈধ ছবি নির্বাচন করুন।" }
+        require(cleanPhoto.length <= 140_000) { "ছবিটি অনেক বড়, অনুগ্রহ করে আবার ক্রপ করে চেষ্টা করুন।" }
         val memberRef = db.collection("members").document(memberId)
         memberRef.update(
             mapOf(
-                "photoBase64" to safePhoto,
+                "photoBase64" to cleanPhoto,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -684,13 +724,30 @@ class SomitiExtensionsRepository(
             if (snap.exists()) {
                 pubRef.update(
                     mapOf(
-                        "photoBase64" to safePhoto,
+                        "photoBase64" to cleanPhoto,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             }
+        }.onFailure { pubErr ->
+            Log.w("SomitiExtRepo", "public_members photo sync warning for $memberId", pubErr)
         }
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val fsErr = e.findFirestoreError()
+        val friendly = when (fsErr?.code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                IllegalStateException("ছবি পরিবর্তনের অনুমতি নেই। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন।", e)
+            FirebaseFirestoreException.Code.NOT_FOUND ->
+                IllegalStateException("সদস্য প্রোফাইল সার্ভারে পাওয়া যায়নি।", e)
+            FirebaseFirestoreException.Code.UNAVAILABLE ->
+                IllegalStateException("ইন্টারনেট সংযোগ পাওয়া যায়নি। আবার চেষ্টা করুন।", e)
+            else -> e
+        }
+        Log.w("SomitiExtRepo", "updateOwnProfilePhoto failed for $memberId", fsErr ?: e)
+        Result.failure(friendly)
     }
 
     private companion object {

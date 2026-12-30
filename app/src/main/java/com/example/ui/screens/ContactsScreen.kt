@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -62,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,11 @@ import com.example.data.encodeImageUriToBase64
 import com.example.data.formatDigits
 import com.example.security.ContactNormalizer
 import com.example.ui.components.ConfirmDeleteDialog
+import com.example.ui.components.ProfileImageCropDialog
+import com.example.ui.components.decodeSampledBitmapFromUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.components.EmptyStateView
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
@@ -539,6 +546,9 @@ private fun ContactEditorSheet(
     var photoBase64 by remember(existing) { mutableStateOf(existing?.photoBase64.orEmpty()) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    val scope = rememberCoroutineScope()
+    var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
     val previewBitmap = remember(photoBase64) {
         if (photoBase64.isNotBlank()) decodeBase64ToBitmap(photoBase64) else null
     }
@@ -547,17 +557,16 @@ private fun ContactEditorSheet(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            encodeImageUriToBase64(
-                context = context,
-                uri = uri,
-                maxDim = 256,
-                maxBytes = 90_000,
-                maxBase64Len = 135_000
-            ).onSuccess { encoded ->
-                photoBase64 = encoded
-                errorText = null
-            }.onFailure { err ->
-                errorText = err.message ?: if (isEn) "Could not load photo." else "ছবি লোড করা যায়নি।"
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    decodeSampledBitmapFromUri(context, uri, maxDim = 1280)
+                }
+                res.onSuccess { bmp ->
+                    pendingCropBitmap = bmp
+                    errorText = null
+                }.onFailure { err ->
+                    errorText = err.message ?: if (isEn) "Could not load photo." else "ছবি লোড করা যায়নি।"
+                }
             }
         }
     }
@@ -786,6 +795,29 @@ private fun ContactEditorSheet(
                 }
             }
         }
+    }
+
+    pendingCropBitmap?.let { cropSource ->
+        ProfileImageCropDialog(
+            sourceBitmap = cropSource,
+            isEn = isEn,
+            outputSizePx = 256,
+            maxBytes = 90_000,
+            maxBase64Len = 135_000,
+            confirmLabel = if (isEn) "Use Photo" else "ছবি যুক্ত করুন",
+            onChangeImage = {
+                pendingCropBitmap = null
+                photoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onDismiss = { pendingCropBitmap = null },
+            onCropped = { encoded ->
+                photoBase64 = encoded
+                pendingCropBitmap = null
+                errorText = null
+            }
+        )
     }
 }
 

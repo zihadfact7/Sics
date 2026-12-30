@@ -24,16 +24,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,9 +99,15 @@ fun decodeSampledBitmapFromUri(
     maxDim: Int = 1280
 ): Result<Bitmap> = try {
     val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use {
+    val boundsStream = context.contentResolver.openInputStream(uri)
+        ?: return Result.failure(IllegalStateException("ছবিটি পড়া সম্ভব হয়নি।"))
+    boundsStream.use {
         BitmapFactory.decodeStream(it, null, boundsOpts)
-    } ?: return Result.failure(IllegalStateException("ছবিটি পড়া সম্ভব হয়নি।"))
+    }
+
+    if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+        return Result.failure(IllegalStateException("বৈধ ছবি ফাইল নির্বাচন করুন।"))
+    }
 
     var sampleSize = 1
     val srcMax = max(boundsOpts.outWidth, boundsOpts.outHeight)
@@ -104,8 +115,13 @@ fun decodeSampledBitmapFromUri(
         sampleSize *= 2
     }
 
-    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    val decoded = context.contentResolver.openInputStream(uri)?.use {
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val decodeStream = context.contentResolver.openInputStream(uri)
+        ?: return Result.failure(IllegalStateException("ছবিটি পড়া সম্ভব হয়নি।"))
+    val decoded = decodeStream.use {
         BitmapFactory.decodeStream(it, null, decodeOpts)
     } ?: return Result.failure(IllegalStateException("বৈধ ছবি ফাইল নির্বাচন করুন।"))
 
@@ -136,14 +152,21 @@ fun decodeSampledBitmapFromUri(
     Result.failure(e)
 }
 
-private fun rotateBitmap90(source: Bitmap): Bitmap {
-    val m = Matrix().apply { postRotate(90f) }
+private fun rotateBitmapByDegrees(source: Bitmap, degrees: Float): Bitmap {
+    if (degrees % 360f == 0f) return source
+    val m = Matrix().apply { postRotate(degrees) }
     return Bitmap.createBitmap(source, 0, 0, source.width, source.height, m, true)
 }
 
+private enum class CropDialogStep {
+    CROP,
+    PREVIEW
+}
+
 /**
- * Interactive circular Profile Photo Crop & Reposition Dialog.
- * Supports drag-to-pan, pinch-to-zoom, zoom slider, 90° rotation, and reset.
+ * Interactive 2-step Profile Photo Crop, Position Adjust & Preview Dialog.
+ * Step 1: Drag-to-pan, pinch-to-zoom, zoom slider, 90° rotate, reset & change image.
+ * Step 2: Inspect final circular & square preview before Confirm & Save.
  */
 @Composable
 fun ProfileImageCropDialog(
@@ -152,18 +175,19 @@ fun ProfileImageCropDialog(
     outputSizePx: Int = 256,
     maxBytes: Int = 90_000,
     maxBase64Len: Int = 135_000,
+    isSaving: Boolean = false,
+    externalError: String? = null,
+    confirmLabel: String? = null,
+    onChangeImage: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onCropped: (base64: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    var step by remember(sourceBitmap) { mutableStateOf(CropDialogStep.CROP) }
     var rotationSteps by remember(sourceBitmap) { mutableIntStateOf(0) }
     val workingBitmap = remember(sourceBitmap, rotationSteps) {
-        var bmp = sourceBitmap
-        repeat(rotationSteps % 4) {
-            bmp = rotateBitmap90(bmp)
-        }
-        bmp
+        rotateBitmapByDegrees(sourceBitmap, (rotationSteps % 4) * 90f)
     }
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -171,9 +195,13 @@ fun ProfileImageCropDialog(
     var offsetX by remember(rotationSteps) { mutableFloatStateOf(0f) }
     var offsetY by remember(rotationSteps) { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
-    var isCropping by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isProcessing by remember { mutableStateOf(false) }
+    var previewBitmap by remember(sourceBitmap) { mutableStateOf<Bitmap?>(null) }
+    var previewBase64 by remember(sourceBitmap) { mutableStateOf<String?>(null) }
+    var errorMsg by remember(sourceBitmap) { mutableStateOf<String?>(null) }
 
+    val busy = isProcessing || isSaving
+    val displayError = externalError ?: errorMsg
     val cropDiameterFraction = 0.80f
 
     fun clampOffsets(rawX: Float, rawY: Float, zoom: Float, vp: IntSize, bmp: Bitmap): Pair<Float, Float> {
@@ -197,8 +225,8 @@ fun ProfileImageCropDialog(
     val imageDisplayH = bmpH * baseScale
 
     Dialog(
-        onDismissRequest = { if (!isCropping) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = { if (!busy) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !busy, dismissOnClickOutside = false)
     ) {
         Surface(
             modifier = Modifier
@@ -208,7 +236,9 @@ fun ProfileImageCropDialog(
             color = MaterialTheme.colorScheme.surfaceContainerLowest
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -218,299 +248,437 @@ fun ProfileImageCropDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isEn) "Crop & Adjust Photo" else "ছবি ক্রপ ও পজিশন ঠিক করুন",
+                            text = when (step) {
+                                CropDialogStep.CROP -> if (isEn) "Crop & Adjust Photo" else "ছবি ক্রপ ও পজিশন ঠিক করুন"
+                                CropDialogStep.PREVIEW -> if (isEn) "Preview & Confirm" else "প্রিভিউ ও নিশ্চিত করুন"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isEn) "Drag to reposition • Pinch or slide to zoom"
-                            else "টেনে পজিশন ঠিক করুন • জুম করে ফ্রেমে বসান",
+                            text = when (step) {
+                                CropDialogStep.CROP -> if (isEn) "Drag to reposition • Pinch or slide to zoom"
+                                else "টেনে পজিশন ঠিক করুন • জুম করে ফ্রেমে বসান"
+                                CropDialogStep.PREVIEW -> if (isEn) "Check how your profile photo will look before saving"
+                                else "সেভ করার আগে প্রোফাইলে ছবিটি কেমন দেখাবে দেখে নিন"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(
-                        onClick = { if (!isCropping) onDismiss() },
+                        onClick = { if (!busy) onDismiss() },
+                        enabled = !busy,
                         modifier = Modifier.testTag("crop_dialog_close_btn")
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = if (isEn) "Close" else "বন্ধ করুন")
                     }
                 }
 
-                // Interactive Crop Viewport
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF0E1318))
-                        .clipToBounds()
-                        .onSizeChanged { viewportSize = it }
-                        .pointerInput(workingBitmap, viewportSize) {
-                            detectTransformGestures { _, pan, zoomChange, _ ->
-                                isDragging = true
-                                val nextZoom = (userZoom * zoomChange).coerceIn(1f, 4f)
-                                val (clampedX, clampedY) = clampOffsets(
-                                    offsetX + pan.x,
-                                    offsetY + pan.y,
-                                    nextZoom,
-                                    viewportSize,
-                                    workingBitmap
-                                )
-                                userZoom = nextZoom
-                                offsetX = clampedX
-                                offsetY = clampedY
-                            }
-                        }
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    userZoom = if (userZoom > 1.2f) 1f else 2f
-                                    val (cx, cy) = clampOffsets(offsetX, offsetY, userZoom, viewportSize, workingBitmap)
-                                    offsetX = cx
-                                    offsetY = cy
-                                }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        bitmap = workingBitmap.asImageBitmap(),
-                        contentDescription = if (isEn) "Photo to crop" else "ক্রপ করার ছবি",
-                        contentScale = ContentScale.FillBounds,
+                if (step == CropDialogStep.CROP) {
+                    // Interactive Crop Viewport (uses requiredSize so aspect ratio is NEVER clamped/distorted!)
+                    Box(
                         modifier = Modifier
-                            .graphicsLayer {
-                                val fitScale = if (viewportSize.width > 0 && viewportSize.height > 0) {
-                                    // Match rendered dimensions using baseScale * userZoom
-                                    1f
-                                } else 1f
-                                scaleX = userZoom * fitScale
-                                scaleY = userZoom * fitScale
-                                translationX = offsetX
-                                translationY = offsetY
-                            }
-                            .then(
-                                if (viewportSize.width > 0 && viewportSize.height > 0) {
-                                    with(density) {
-                                        Modifier.size(
-                                            width = imageDisplayW.toDp(),
-                                            height = imageDisplayH.toDp()
-                                        )
-                                    }
-                                } else {
-                                    Modifier.fillMaxSize()
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF0E1318))
+                            .clipToBounds()
+                            .onSizeChanged { viewportSize = it }
+                            .pointerInput(workingBitmap, viewportSize) {
+                                detectTransformGestures { _, pan, zoomChange, _ ->
+                                    isDragging = true
+                                    val nextZoom = (userZoom * zoomChange).coerceIn(1f, 4f)
+                                    val (clampedX, clampedY) = clampOffsets(
+                                        offsetX + pan.x,
+                                        offsetY + pan.y,
+                                        nextZoom,
+                                        viewportSize,
+                                        workingBitmap
+                                    )
+                                    userZoom = nextZoom
+                                    offsetX = clampedX
+                                    offsetY = clampedY
                                 }
-                            )
-                    )
-
-                    // Dark translucent circular mask + crisp white guide ring
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val diameter = min(size.width, size.height) * cropDiameterFraction
-                        val left = (size.width - diameter) / 2f
-                        val top = (size.height - diameter) / 2f
-                        val circleRect = Rect(left, top, left + diameter, top + diameter)
-
-                        val scrimPath = Path().apply {
-                            fillType = PathFillType.EvenOdd
-                            addRect(Rect(0f, 0f, size.width, size.height))
-                            addOval(circleRect)
-                        }
-                        drawPath(scrimPath, color = Color.Black.copy(alpha = 0.56f))
-
-                        // Subtle guide grid inside circle when zoomed/adjusted
-                        if (isDragging || userZoom > 1.01f) {
-                            val third = diameter / 3f
-                            val lineColor = Color.White.copy(alpha = 0.28f)
-                            drawLine(
-                                lineColor,
-                                Offset(left + third, top + third * 0.35f),
-                                Offset(left + third, top + diameter - third * 0.35f),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                            drawLine(
-                                lineColor,
-                                Offset(left + third * 2f, top + third * 0.35f),
-                                Offset(left + third * 2f, top + diameter - third * 0.35f),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                            drawLine(
-                                lineColor,
-                                Offset(left + third * 0.35f, top + third),
-                                Offset(left + diameter - third * 0.35f, top + third),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                            drawLine(
-                                lineColor,
-                                Offset(left + third * 0.35f, top + third * 2f),
-                                Offset(left + diameter - third * 0.35f, top + third * 2f),
-                                strokeWidth = 1.dp.toPx()
-                            )
-                        }
-
-                        drawOval(
-                            color = Color.White.copy(alpha = 0.92f),
-                            topLeft = Offset(left, top),
-                            size = androidx.compose.ui.geometry.Size(diameter, diameter),
-                            style = Stroke(width = 2.dp.toPx())
+                            }
+                            .pointerInput(workingBitmap, viewportSize) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        val nextZoom = if (userZoom > 1.2f) 1f else 2f
+                                        val (cx, cy) = clampOffsets(offsetX, offsetY, nextZoom, viewportSize, workingBitmap)
+                                        userZoom = nextZoom
+                                        offsetX = cx
+                                        offsetY = cy
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = workingBitmap.asImageBitmap(),
+                            contentDescription = if (isEn) "Photo to crop" else "ক্রপ করার ছবি",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = userZoom
+                                    scaleY = userZoom
+                                    translationX = offsetX
+                                    translationY = offsetY
+                                }
+                                .then(
+                                    if (viewportSize.width > 0 && viewportSize.height > 0) {
+                                        with(density) {
+                                            Modifier.requiredSize(
+                                                width = imageDisplayW.toDp(),
+                                                height = imageDisplayH.toDp()
+                                            )
+                                        }
+                                    } else {
+                                        Modifier.fillMaxSize()
+                                    }
+                                )
                         )
+
+                        // Dark translucent circular mask + crisp white guide ring
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val diameter = min(size.width, size.height) * cropDiameterFraction
+                            val left = (size.width - diameter) / 2f
+                            val top = (size.height - diameter) / 2f
+                            val circleRect = Rect(left, top, left + diameter, top + diameter)
+
+                            val scrimPath = Path().apply {
+                                fillType = PathFillType.EvenOdd
+                                addRect(Rect(0f, 0f, size.width, size.height))
+                                addOval(circleRect)
+                            }
+                            drawPath(scrimPath, color = Color.Black.copy(alpha = 0.56f))
+
+                            if (isDragging || userZoom > 1.01f) {
+                                val third = diameter / 3f
+                                val lineColor = Color.White.copy(alpha = 0.30f)
+                                drawLine(
+                                    lineColor,
+                                    Offset(left + third, top + third * 0.35f),
+                                    Offset(left + third, top + diameter - third * 0.35f),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                                drawLine(
+                                    lineColor,
+                                    Offset(left + third * 2f, top + third * 0.35f),
+                                    Offset(left + third * 2f, top + diameter - third * 0.35f),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                                drawLine(
+                                    lineColor,
+                                    Offset(left + third * 0.35f, top + third),
+                                    Offset(left + diameter - third * 0.35f, top + third),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                                drawLine(
+                                    lineColor,
+                                    Offset(left + third * 0.35f, top + third * 2f),
+                                    Offset(left + diameter - third * 0.35f, top + third * 2f),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+
+                            drawOval(
+                                color = Color.White.copy(alpha = 0.94f),
+                                topLeft = Offset(left, top),
+                                size = androidx.compose.ui.geometry.Size(diameter, diameter),
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
+                    }
+
+                    // Zoom Slider + Rotate + Reset controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ZoomIn,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Slider(
+                            value = userZoom,
+                            onValueChange = { next ->
+                                userZoom = next
+                                val (cx, cy) = clampOffsets(offsetX, offsetY, next, viewportSize, workingBitmap)
+                                offsetX = cx
+                                offsetY = cy
+                            },
+                            valueRange = 1f..4f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                rotationSteps = (rotationSteps + 1) % 4
+                                userZoom = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            },
+                            modifier = Modifier.testTag("crop_rotate_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.RotateRight,
+                                contentDescription = if (isEn) "Rotate 90°" else "৯০° ঘোরান"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                userZoom = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            },
+                            modifier = Modifier.testTag("crop_reset_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = if (isEn) "Reset" else "রিসেট"
+                            )
+                        }
+                    }
+                } else {
+                    // Step 2: Final Circular & Square Avatar Preview before Saving
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(vertical = 24.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        val bmp = previewBitmap
+                        if (bmp != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(168.dp)
+                                    .clip(CircleShape)
+                                    .border(3.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                    .background(Color(0xFF0E1318)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = if (isEn) "Cropped profile preview" else "ক্রপ করা প্রোফাইল প্রিভিউ",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), CircleShape)
+                                )
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                )
+                                Text(
+                                    text = if (isEn) "Final avatar preview" else "চূড়ান্ত প্রোফাইল প্রিভিউ",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                        }
                     }
                 }
 
-                // Zoom Slider + Rotate + Reset controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ZoomIn,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Slider(
-                        value = userZoom,
-                        onValueChange = { next ->
-                            userZoom = next
-                            val (cx, cy) = clampOffsets(offsetX, offsetY, next, viewportSize, workingBitmap)
-                            offsetX = cx
-                            offsetY = cy
-                        },
-                        valueRange = 1f..4f,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = {
-                            rotationSteps = (rotationSteps + 1) % 4
-                            userZoom = 1f
-                            offsetX = 0f
-                            offsetY = 0f
-                        },
-                        modifier = Modifier.testTag("crop_rotate_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.RotateRight,
-                            contentDescription = if (isEn) "Rotate 90°" else "৯০° ঘোরান"
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            userZoom = 1f
-                            offsetX = 0f
-                            offsetY = 0f
-                        },
-                        modifier = Modifier.testTag("crop_reset_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = if (isEn) "Reset" else "রিসেট"
-                        )
-                    }
-                }
-
-                if (errorMsg != null) {
+                if (displayError != null) {
                     Text(
-                        text = errorMsg.orEmpty(),
+                        text = displayError,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { if (!isCropping) onDismiss() },
-                        enabled = !isCropping,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                if (step == CropDialogStep.CROP) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(if (isEn) "Cancel" else "বাতিল")
-                    }
-                    Button(
-                        onClick = {
-                            if (viewportSize.width <= 0 || viewportSize.height <= 0) return@Button
-                            isCropping = true
-                            errorMsg = null
-                            val snapBmp = workingBitmap
-                            val snapZoom = userZoom
-                            val snapOffX = offsetX
-                            val snapOffY = offsetY
-                            val snapVp = viewportSize
-                            scope.launch {
-                                val res = withContext(Dispatchers.Default) {
-                                    try {
-                                        val d = min(snapVp.width, snapVp.height) * cropDiameterFraction
-                                        val bScale = max(d / snapBmp.width.toFloat(), d / snapBmp.height.toFloat())
-                                        val totalScale = bScale * snapZoom
-
-                                        val cropCenterInBmpX = snapBmp.width / 2f - snapOffX / totalScale
-                                        val cropCenterInBmpY = snapBmp.height / 2f - snapOffY / totalScale
-                                        val cropSizeInBmp = d / totalScale
-
-                                        val srcLeft = (cropCenterInBmpX - cropSizeInBmp / 2f)
-                                            .roundToInt()
-                                            .coerceIn(0, (snapBmp.width - 1).coerceAtLeast(0))
-                                        val srcTop = (cropCenterInBmpY - cropSizeInBmp / 2f)
-                                            .roundToInt()
-                                            .coerceIn(0, (snapBmp.height - 1).coerceAtLeast(0))
-                                        val srcW = cropSizeInBmp
-                                            .roundToInt()
-                                            .coerceIn(1, snapBmp.width - srcLeft)
-                                        val srcH = cropSizeInBmp
-                                            .roundToInt()
-                                            .coerceIn(1, snapBmp.height - srcTop)
-
-                                        val squareCrop = Bitmap.createBitmap(snapBmp, srcLeft, srcTop, srcW, srcH)
-                                        val scaled = if (srcW != outputSizePx || srcH != outputSizePx) {
-                                            Bitmap.createScaledBitmap(squareCrop, outputSizePx, outputSizePx, true)
-                                        } else {
-                                            squareCrop
-                                        }
-                                        val encoded = encodeBitmapToBase64(
-                                            bitmap = scaled,
-                                            maxDim = outputSizePx,
-                                            maxBytes = maxBytes,
-                                            maxBase64Len = maxBase64Len
-                                        )
-                                        if (scaled != squareCrop) scaled.recycle()
-                                        if (squareCrop != snapBmp) squareCrop.recycle()
-                                        encoded
-                                    } catch (e: Exception) {
-                                        Result.failure(e)
-                                    }
+                        OutlinedButton(
+                            onClick = {
+                                if (!busy) {
+                                    if (onChangeImage != null) onChangeImage() else onDismiss()
                                 }
-                                isCropping = false
-                                res.onSuccess { onCropped(it) }
-                                    .onFailure {
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            if (onChangeImage != null) {
+                                Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isEn) "Change" else "বদলান", maxLines = 1)
+                            } else {
+                                Text(if (isEn) "Cancel" else "বাতিল", maxLines = 1)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (viewportSize.width <= 0 || viewportSize.height <= 0) return@Button
+                                isProcessing = true
+                                errorMsg = null
+                                val snapBmp = workingBitmap
+                                val snapZoom = userZoom
+                                val snapOffX = offsetX
+                                val snapOffY = offsetY
+                                val snapVp = viewportSize
+                                scope.launch {
+                                    val res = withContext(Dispatchers.Default) {
+                                        try {
+                                            val d = min(snapVp.width, snapVp.height) * cropDiameterFraction
+                                            val bScale = max(d / snapBmp.width.toFloat(), d / snapBmp.height.toFloat())
+                                            val totalScale = bScale * snapZoom
+
+                                            val cropCenterInBmpX = snapBmp.width / 2f - snapOffX / totalScale
+                                            val cropCenterInBmpY = snapBmp.height / 2f - snapOffY / totalScale
+                                            val cropSizeInBmp = d / totalScale
+
+                                            val srcLeft = (cropCenterInBmpX - cropSizeInBmp / 2f)
+                                                .roundToInt()
+                                                .coerceIn(0, (snapBmp.width - 1).coerceAtLeast(0))
+                                            val srcTop = (cropCenterInBmpY - cropSizeInBmp / 2f)
+                                                .roundToInt()
+                                                .coerceIn(0, (snapBmp.height - 1).coerceAtLeast(0))
+                                            val srcW = cropSizeInBmp
+                                                .roundToInt()
+                                                .coerceIn(1, snapBmp.width - srcLeft)
+                                            val srcH = cropSizeInBmp
+                                                .roundToInt()
+                                                .coerceIn(1, snapBmp.height - srcTop)
+
+                                            val squareCrop = Bitmap.createBitmap(snapBmp, srcLeft, srcTop, srcW, srcH)
+                                            val scaled = if (srcW != outputSizePx || srcH != outputSizePx) {
+                                                val s = Bitmap.createScaledBitmap(squareCrop, outputSizePx, outputSizePx, true)
+                                                if (squareCrop != snapBmp && squareCrop != s) squareCrop.recycle()
+                                                s
+                                            } else {
+                                                squareCrop.copy(Bitmap.Config.ARGB_8888, false)
+                                            }
+                                            val encoded = encodeBitmapToBase64(
+                                                bitmap = scaled,
+                                                maxDim = outputSizePx,
+                                                maxBytes = maxBytes,
+                                                maxBase64Len = maxBase64Len
+                                            )
+                                            encoded.map { b64 -> scaled to b64 }
+                                        } catch (e: Exception) {
+                                            Result.failure(e)
+                                        }
+                                    }
+                                    isProcessing = false
+                                    res.onSuccess { (bmp, b64) ->
+                                        previewBitmap = bmp
+                                        previewBase64 = b64
+                                        step = CropDialogStep.PREVIEW
+                                    }.onFailure {
                                         errorMsg = it.localizedMessage ?: if (isEn) "Failed to crop image." else "ছবি ক্রপ করা যায়নি।"
                                     }
+                                }
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .height(48.dp)
+                                .testTag("crop_preview_btn")
+                        ) {
+                            if (isProcessing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isEn) "Preview" else "প্রিভিউ দেখুন",
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                        },
-                        enabled = !isCropping,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .height(48.dp)
-                            .testTag("crop_confirm_btn")
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (isCropping) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isEn) "Crop & Apply" else "ক্রপ ও সেভ",
-                                maxLines = 1,
-                                fontWeight = FontWeight.Bold
-                            )
+                        OutlinedButton(
+                            onClick = {
+                                if (!busy) {
+                                    errorMsg = null
+                                    step = CropDialogStep.CROP
+                                }
+                            },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("crop_back_adjust_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isEn) "Re-crop" else "আবার ক্রপ", maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                val b64 = previewBase64
+                                if (!b64.isNullOrBlank() && !busy) {
+                                    onCropped(b64)
+                                }
+                            },
+                            enabled = !busy && !previewBase64.isNullOrBlank(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .height(48.dp)
+                                .testTag("crop_confirm_btn")
+                        ) {
+                            if (isSaving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isEn) "Saving..." else "সেভ হচ্ছে...", maxLines = 1)
+                            } else {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = confirmLabel ?: if (isEn) "Confirm & Save" else "নিশ্চিত ও সেভ",
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }

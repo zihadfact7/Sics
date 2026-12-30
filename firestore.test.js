@@ -983,6 +983,51 @@ test("Approved member can update ONLY own photoBase64 and updatedAt on members a
       updatedAt: later,
     })
   );
+
+  // Allowed: approved_users.memberId link even when linkedUid is missing/blank and email differs
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("approved_users").doc("uid_phone_only").set({
+      uid: "uid_phone_only",
+      memberId: "m_phone",
+      email: "",
+      phoneKey: "01911000000",
+      approvedBy: ADMIN_UID,
+      approvedAt: now,
+      updatedAt: now,
+    });
+    await db.collection("members").doc("m_phone").set({
+      memberCode: "SM-003",
+      fullName: "ফোন সদস্য",
+      phone: "01911000000",
+      phoneKey: "01911000000",
+      designation: "সদস্য",
+      shareCount: 0, // legacy doc to also verify Admin photoBase64 fast-path
+      monthlyTarget: 2000,
+      totalDeposited: 2000,
+      status: "active",
+      archived: false,
+      createdBy: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  const phoneMemDb = testEnv.authenticatedContext("uid_phone_only", { email_verified: false }).firestore();
+  await assertSucceeds(
+    phoneMemDb.collection("members").doc("m_phone").update({
+      photoBase64: samplePhoto,
+      updatedAt: later,
+    })
+  );
+
+  // Allowed: Admin fast-path updates photoBase64 even on legacy member doc
+  const admDb = adminContext().firestore();
+  await assertSucceeds(
+    admDb.collection("members").doc("m_phone").update({
+      photoBase64: samplePhoto,
+      updatedAt: later,
+    })
+  );
 });
 
 test("Payment submission screenshotBase64: valid image allowed, oversized rejected, member cannot tamper after submit", async () => {
