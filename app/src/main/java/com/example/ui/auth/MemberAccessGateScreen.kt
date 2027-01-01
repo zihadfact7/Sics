@@ -110,22 +110,10 @@ fun MemberAccessRequestScreen(
     var memberName by remember(rejectedRequest, displayName) {
         mutableStateOf(rejectedRequest?.memberName?.ifBlank { displayName } ?: displayName)
     }
-    var memberCode by remember(rejectedRequest) {
-        mutableStateOf(rejectedRequest?.memberCode.orEmpty())
-    }
-    var emailInput by remember(rejectedRequest, googleEmail) {
-        mutableStateOf(rejectedRequest?.email?.ifBlank { googleEmail } ?: googleEmail)
-    }
     var phoneInput by remember(rejectedRequest) {
         mutableStateOf(rejectedRequest?.phone.orEmpty())
     }
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-    var showConfirmPassword by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
-
-    val passwordsMismatch = confirmPassword.isNotEmpty() && password != confirmPassword
 
     AuthGateScaffold(
         settings = settings,
@@ -217,9 +205,9 @@ fun MemberAccessRequestScreen(
                     )
                     Text(
                         text = if (isEn) {
-                            "Provide your registered Gmail or Mobile Number and set a secure password. Access opens only after Admin approval."
+                            "Enter your full name and mobile number. After Admin approves once, just sign in with Gmail anytime."
                         } else {
-                            "আপনার প্রোফাইলে সংযুক্ত Gmail অথবা মোবাইল নম্বর এবং একটি নতুন পাসওয়ার্ড দিন। অ্যাডমিন অনুমোদন করলেই অ্যাপে প্রবেশ করতে পারবেন।"
+                            "শুধু আপনার পুরো নাম ও মোবাইল নম্বর দিন। অ্যাডমিন একবার অনুমোদন করলেই পরের বার শুধু Gmail দিয়ে লগইন করলেই সরাসরি ঢুকে যাবে।"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -237,31 +225,6 @@ fun MemberAccessRequestScreen(
                     )
 
                     OutlinedTextField(
-                        value = memberCode,
-                        onValueChange = { memberCode = it.take(30) },
-                        label = { Text(if (isEn) "Member ID (optional)" else "সদস্য কোড / আইডি (ঐচ্ছিক)") },
-                        placeholder = { Text("SM-001") },
-                        leadingIcon = { Icon(Icons.Outlined.Badge, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("request_code_input")
-                    )
-
-                    OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = { emailInput = it.trim().take(128) },
-                        label = { Text(if (isEn) "Gmail Address" else "Gmail ঠিকানা") },
-                        placeholder = { Text("example@gmail.com") },
-                        leadingIcon = { Icon(Icons.Outlined.Email, contentDescription = null) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("request_email_input")
-                    )
-
-                    OutlinedTextField(
                         value = phoneInput,
                         onValueChange = { phoneInput = it.take(30) },
                         label = { Text(if (isEn) "Mobile Number" else "মোবাইল নম্বর") },
@@ -271,71 +234,13 @@ fun MemberAccessRequestScreen(
                         singleLine = true,
                         supportingText = {
                             Text(
-                                if (isEn) "At least one of Gmail or Mobile Number is required."
-                                else "Gmail অথবা মোবাইল নম্বর — অন্তত একটি অবশ্যই দিন।"
+                                if (isEn) "Your verified Gmail is attached automatically."
+                                else "আপনার যাচাইকৃত Gmail স্বয়ংক্রিয়ভাবে যুক্ত থাকবে।"
                             )
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("request_phone_input")
-                    )
-
-                    HorizontalDivider()
-
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it.take(128) },
-                        label = { Text(if (isEn) "New Password" else "নতুন পাসওয়ার্ড (New Password)") },
-                        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password"
-                                )
-                            }
-                        },
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        singleLine = true,
-                        supportingText = {
-                            Text(
-                                if (isEn) "Minimum 8 characters (stored securely hashed)."
-                                else "কমপক্ষে ৮ অক্ষর (নিরাপদভাবে এনক্রিপ্টেড/হ্যাশ করে সংরক্ষিত হবে)।"
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("request_password_input")
-                    )
-
-                    OutlinedTextField(
-                        value = confirmPassword,
-                        onValueChange = { confirmPassword = it.take(128) },
-                        label = { Text(if (isEn) "Confirm Password" else "পাসওয়ার্ড নিশ্চিত করুন (Confirm Password)") },
-                        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
-                        trailingIcon = {
-                            IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
-                                Icon(
-                                    imageVector = if (showConfirmPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = if (showConfirmPassword) "Hide password" else "Show password"
-                                )
-                            }
-                        },
-                        isError = passwordsMismatch,
-                        visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        singleLine = true,
-                        supportingText = if (passwordsMismatch) {
-                            {
-                                Text(
-                                    if (isEn) "Passwords do not match." else "দুটি পাসওয়ার্ড একরকম হয়নি।"
-                                )
-                            }
-                        } else null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("request_confirm_password_input")
                     )
 
                     if (errorText != null) {
@@ -356,39 +261,28 @@ fun MemberAccessRequestScreen(
                     Button(
                         onClick = {
                             val cleanName = memberName.trim()
-                            val cleanEmail = ContactNormalizer.normalizeEmail(emailInput)
+                            val cleanEmail = ContactNormalizer.normalizeEmail(googleEmail)
                             val cleanPhoneKey = ContactNormalizer.normalizePhoneKey(phoneInput)
                             errorText = when {
                                 cleanName.length < 2 -> if (isEn) "Enter your full name." else "আপনার পুরো নাম লিখুন।"
                                 cleanEmail.isEmpty() && cleanPhoneKey.isEmpty() ->
-                                    if (isEn) "Enter at least a Gmail address or a Mobile number."
-                                    else "Gmail অথবা মোবাইল নম্বর — অন্তত একটি অবশ্যই দিন।"
-                                cleanEmail.isNotEmpty() && !ContactNormalizer.isValidEmail(cleanEmail) ->
-                                    if (isEn) "Enter a valid Gmail address." else "সঠিক Gmail ঠিকানা দিন।"
+                                    if (isEn) "Enter a valid mobile number."
+                                    else "সঠিক মোবাইল নম্বর দিন।"
                                 cleanPhoneKey.isNotEmpty() && !ContactNormalizer.isValidPhoneKey(cleanPhoneKey) ->
                                     if (isEn) "Enter a valid mobile number (10–15 digits)."
                                     else "সঠিক মোবাইল নম্বর দিন (১০–১৫ ডিজিট)।"
-                                password.length < 8 ->
-                                    if (isEn) "Password must be at least 8 characters."
-                                    else "পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।"
-                                password != confirmPassword ->
-                                    if (isEn) "Password and Confirm Password must match."
-                                    else "New Password ও Confirm Password অবশ্যই মিলতে হবে।"
                                 else -> null
                             }
                             if (errorText == null) {
                                 onSubmit(
                                     rejectedRequest != null,
                                     cleanName,
-                                    memberCode.trim(),
+                                    rejectedRequest?.memberCode.orEmpty(),
                                     cleanEmail,
                                     phoneInput.trim(),
-                                    password,
+                                    "",
                                     { msg -> errorText = msg },
-                                    {
-                                        password = ""
-                                        confirmPassword = ""
-                                    }
+                                    {}
                                 )
                             }
                         },

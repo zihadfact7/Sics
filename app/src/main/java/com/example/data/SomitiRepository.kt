@@ -788,14 +788,30 @@ class SomitiRepository(
                             "title" to cleanTitle,
                             "amount" to netSavings,
                             "dateMillis" to dateMillis,
+                            "submittedAtMillis" to dateMillis,
                             "archived" to false,
                             "createdBy" to uid,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        if (cleanType == "expense") {
-                            payload["paymentKind"] = if (isInvestmentEntry) "investment" else "general"
+                        val createPaymentKind = if (cleanType == "expense") {
+                            if (isInvestmentEntry) "investment" else "general"
+                        } else {
+                            val normCat = normalizeBengaliForMatch(cleanCategory)
+                            when {
+                                normCat.contains("ধার") || normCat.contains("loan") -> "loan"
+                                normCat.contains("অগ্রিম") || normCat.contains("advance") -> "advance"
+                                normCat.contains("সঞ্চয") ||
+                                    normCat.contains("শেযার") ||
+                                    normCat.contains("মাসিক") ||
+                                    normCat.contains("কিস্তি") ||
+                                    normCat.contains("saving") ||
+                                    normCat.contains("share") ||
+                                    safeMethod == "hand_cash" -> "monthly"
+                                else -> "general"
+                            }
                         }
+                        payload["paymentKind"] = createPaymentKind
                         if (safeMethod.isNotEmpty()) payload["paymentMethod"] = safeMethod
                         if (safeReceivedBy.isNotEmpty()) payload["receivedBy"] = safeReceivedBy
                         if (safeProofBase64.isNotEmpty()) payload["proofBase64"] = safeProofBase64
@@ -1374,9 +1390,16 @@ class SomitiRepository(
             if (cleanPhoneKey.isNotEmpty()) {
                 require(ContactNormalizer.isValidPhoneKey(cleanPhoneKey)) { "সঠিক মোবাইল নম্বর দিন।" }
             }
-            require(password.length >= 8) { "পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।" }
+            val secretForHash = if (password.isBlank()) {
+                val randomBytes = ByteArray(24)
+                java.security.SecureRandom().nextBytes(randomBytes)
+                android.util.Base64.encodeToString(randomBytes, android.util.Base64.NO_WRAP)
+            } else {
+                require(password.length >= 8) { "পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।" }
+                password
+            }
 
-            val hashed = withContext(Dispatchers.Default) { PasswordHasher.hash(password) }
+            val hashed = withContext(Dispatchers.Default) { PasswordHasher.hash(secretForHash) }
             val docRef = db.collection(COLLECTION_LOGIN_REQUESTS).document(uid)
             val batch = db.batch()
 

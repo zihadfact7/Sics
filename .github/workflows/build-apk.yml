@@ -29,9 +29,21 @@ jobs:
             set +o pipefail
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
             set -o pipefail
+            if [ ! -d "$SDK_DIR/platforms/android-37.0" ] && [ ! -d "$SDK_DIR/platforms/android-37" ]; then
+              "$SDKMANAGER" --install "platforms;android-37.0" || echo "Warning: failed to install platforms;android-37.0"
+            fi
+            if [ ! -d "$SDK_DIR/build-tools/37.0.0" ]; then
+              "$SDKMANAGER" --install "build-tools;37.0.0" || echo "Warning: failed to install build-tools;37.0.0"
+            fi
           else
             echo "sdkmanager not found at $SDKMANAGER, relying on preinstalled SDK."
           fi
+          if [ -d "$SDK_DIR/platforms/android-37.0" ] && [ ! -e "$SDK_DIR/platforms/android-37" ]; then
+            ln -s "$SDK_DIR/platforms/android-37.0" "$SDK_DIR/platforms/android-37"
+            echo "Linked android-37 -> android-37.0"
+          fi
+          ls -la "$SDK_DIR/platforms" || true
+          ls -la "$SDK_DIR/build-tools" || true
 
       - name: Prepare debug signing keystore
         env:

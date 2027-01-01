@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.example.data.MemberRankStanding
 import com.example.data.PublicMemberProfile
+import com.example.data.RANKING_FRESH_START_MILLIS
 import com.example.data.RankBoardEntry
 import com.example.data.calculateMemberRankings
 import com.example.data.countPendingRankingEntriesForYear
@@ -1145,21 +1146,34 @@ private fun EmptyRankBoardCard(
                     modifier = Modifier.size(30.dp)
                 )
             }
+            val cycleStarted = remember { System.currentTimeMillis() >= RANKING_FRESH_START_MILLIS }
             Text(
-                text = if (isEn) "Fresh Ranking Cycle Starts Jan 1"
-                else "মাসের ১ তারিখ থেকে নতুন র‍্যাংকিং শুরু",
+                text = if (cycleStarted) {
+                    if (isEn) "No Savings Recorded Yet"
+                    else "এখনও কোনো সঞ্চয় জমা হয়নি"
+                } else {
+                    if (isEn) "Fresh Ranking Cycle Starts Jan 1"
+                    else "মাসের ১ তারিখ থেকে নতুন র‍্যাংকিং শুরু"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = primaryText,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = if (pendingCount > 0) {
-                    if (isEn) "$pendingCount payment request(s) awaiting Admin confirmation."
-                    else "${formatDigits(pendingCount.toString(), lang)} টি পেমেন্ট অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে।"
-                } else {
-                    if (isEn) "Previous records are safely preserved. From January 1, 2027, Admin-confirmed savings will be counted fresh here."
-                    else "আগের সব তথ্য নিরাপদে সংরক্ষিত আছে। ১ জানুয়ারি ২০২৭ থেকে অ্যাডমিন অনুমোদিত নতুন মাসিক সঞ্চয় অনুযায়ী এখানে র‍্যাংকিং হিসাব শুরু হবে।"
+                text = when {
+                    pendingCount > 0 -> {
+                        if (isEn) "$pendingCount payment request(s) awaiting Admin confirmation."
+                        else "${formatDigits(pendingCount.toString(), lang)} টি পেমেন্ট অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে।"
+                    }
+                    cycleStarted -> {
+                        if (isEn) "Approved online or hand-cash savings submitted from January 1, 2027 will appear here automatically."
+                        else "১ জানুয়ারি ২০২৭ থেকে অনুমোদিত অনলাইন বা হ্যান্ড ক্যাশ সঞ্চয় জমা হলেই এখানে স্বয়ংক্রিয়ভাবে র‍্যাংকিং দেখা যাবে।"
+                    }
+                    else -> {
+                        if (isEn) "Previous records are safely preserved. From January 1, 2027, Admin-confirmed savings will be counted fresh here."
+                        else "আগের সব তথ্য নিরাপদে সংরক্ষিত আছে। ১ জানুয়ারি ২০২৭ থেকে অ্যাডমিন অনুমোদিত নতুন মাসিক সঞ্চয় অনুযায়ী এখানে র‍্যাংকিং হিসাব শুরু হবে।"
+                    }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = secondaryText,

@@ -728,6 +728,141 @@ fun localizedMonthName(month: Int, language: AppLanguage): String {
 }
 
 /**
+ * Normalizes Bengali precomposed/decomposed character pairs (য়/য়, ড়/ড়, ঢ়/ঢ়)
+ * so category matching never fails across different Android keyboards or Firestore docs.
+ */
+internal fun normalizeBengaliForMatch(raw: String): String =
+    raw.trim()
+        .replace('\u09DF', 'য')
+        .replace("য\u09BC", "য")
+        .replace('\u09DC', 'ড')
+        .replace("ড\u09BC", "ড")
+        .replace('\u09DD', 'ঢ')
+        .replace("ঢ\u09BC", "ঢ")
+        .lowercase(Locale.US)
+
+private fun classifySavingsPaymentKind(
+    category: String,
+    paymentKind: String = "",
+    paymentMethod: String = "",
+    title: String = ""
+): String? {
+    val normCat = normalizeBengaliForMatch(category)
+    val normTitle = normalizeBengaliForMatch(title)
+    if (paymentKind in setOf("loan", "loan_return", "late_fine", "investment")) return null
+
+    // Strictly exclude non-savings income categories
+    val excludedKeywords = listOf(
+        "ধার", "loan",
+        "জরিমানা", "fine",
+        "ভর্তি ফি", "admission fee", "registration fee",
+        "অনুদান", "donation",
+        "মুনাফা", "লাভ", "profit",
+        "বিনিয", "investment",
+        "অন্যান্য", "other"
+    )
+    if (excludedKeywords.any { normCat.contains(it) }) return null
+
+    val isAdvance = paymentKind == "advance" ||
+        normCat.contains("অগ্রিম") ||
+        normCat.contains("advance")
+    if (isAdvance) return "advance"
+
+    val savingsKeywords = listOf(
+        "সঞ্চয", "শেযার", "মাসিক", "কিস্তি", "জমা", "চাঁদা",
+        "saving", "share", "monthly", "deposit", "installment"
+    )
+    val matchesSavings = savingsKeywords.any { normCat.contains(it) || normTitle.contains(it) }
+    return when {
+        matchesSavings -> "monthly"
+        paymentMethod == "hand_cash" -> "monthly"
+        paymentKind == "monthly" && normCat.isEmpty() -> "monthly"
+        else -> null
+    }
+}
+
+/**
+ * Merges official online `rank_board` entries with admin-confirmed member savings
+ * from the society ledger (`transactions`) so hand-cash/manual deposits count immediately
+ * in the Ranking Board without duplicating online payment records or including loans/fines.
+ */
+fun mergeRankEntriesWithLedgerTransactions(
+    rankBoardEntries: List<RankBoardEntry>,
+    transactions: List<LedgerTransaction>
+): List<RankBoardEntry> {
+    if (transactions.isEmpty()) return rankBoardEntries
+
+    val bdTz = TimeZone.getTimeZone("Asia/Dhaka")
+    val monthFmt = SimpleDateFormat("yyyy-MM", Locale.US).apply { timeZone = bdTz }
+
+    val boardKeysByTime = rankBoardEntries
+        .filter { it.memberId.isNotBlank() && it.submittedAtMillis > 0L }
+        .map { it.memberId to it.submittedAtMillis }
+        .toSet()
+
+    val boardTxTokensByMember = rankBoardEntries
+        .filter { it.memberId.isNotBlank() && it.transactionId.trim().length >= 2 }
+        .groupBy { it.memberId }
+        .mapValues { (_, list) ->
+            list.map { it.transactionId.trim().take(20) }.toSet()
+        }
+
+    val syntheticEntries = transactions.mapNotNull { tx ->
+        if (tx.archived || !tx.incomeType || tx.memberId.isBlank()) return@mapNotNull null
+        if (tx.loanType || tx.lateFineType) return@mapNotNull null
+        val savingsAmount = tx.savingsOnlyAmount
+        if (savingsAmount <= 0L) return@mapNotNull null
+
+        val classifiedKind = classifySavingsPaymentKind(
+            category = tx.category,
+            paymentKind = tx.paymentKind,
+            paymentMethod = tx.paymentMethod,
+            title = tx.title
+        ) ?: return@mapNotNull null
+
+        val effectiveTs = when {
+            tx.submittedAtMillis > 0L -> tx.submittedAtMillis
+            tx.dateMillis > 0L -> tx.dateMillis
+            else -> tx.createdAt?.toDate()?.time ?: 0L
+        }
+        if (effectiveTs <= 0L) return@mapNotNull null
+
+        // Dedupe against online payment submissions already present in rank_board
+        if ((tx.memberId to effectiveTs) in boardKeysByTime) return@mapNotNull null
+        val existingTokens = boardTxTokensByMember[tx.memberId].orEmpty()
+        if (existingTokens.any { token -> tx.title.contains("• $token") }) return@mapNotNull null
+
+        val cal = Calendar.getInstance(bdTz).apply { timeInMillis = effectiveTs }
+        val prefix = when (tx.paymentMethod) {
+            "hand_cash" -> "CASH"
+            "bank" -> "BANK"
+            "bkash" -> "BKASH"
+            "nagad" -> "NAGAD"
+            else -> "ENTRY"
+        }
+        val refId = "$prefix-${tx.id.takeLast(6).uppercase(Locale.US)}"
+
+        RankBoardEntry(
+            id = "tx_${tx.id}",
+            submissionId = tx.id,
+            memberId = tx.memberId,
+            memberCode = "",
+            memberName = tx.memberName,
+            photoBase64 = "",
+            monthKey = monthFmt.format(Date(effectiveTs)),
+            year = cal.get(Calendar.YEAR).toLong(),
+            paymentKind = classifiedKind,
+            amount = savingsAmount,
+            submittedAtMillis = effectiveTs,
+            transactionId = refId,
+            status = "approved"
+        )
+    }
+
+    return rankBoardEntries + syntheticEntries
+}
+
+/**
  * Annual Combined Ranking (1-year cycle, Jan–Dec, GMT+6 Asia/Dhaka):
  * - ONLY Admin Confirmed (status == "approved") non-loan payments count.
  * - Uses ACTUAL payment submission time (submittedAtMillis), never approval time.

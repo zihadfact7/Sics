@@ -56,6 +56,7 @@ import com.example.data.PublicMemberProfile
 import com.example.data.RankBoardEntry
 import com.example.data.SomitiExtensionsRepository
 import com.example.data.calculateMemberRankings
+import com.example.data.mergeRankEntriesWithLedgerTransactions
 
 private sealed interface SnapshotStatus<out T> {
     data object Loading : SnapshotStatus<Nothing>
@@ -195,7 +196,6 @@ class SomitiViewModel(
                     req == null -> AuthGateState.NeedsAccessRequest(null)
                     req.rejectedStatus -> AuthGateState.NeedsAccessRequest(req)
                     req.pendingStatus || !approved -> AuthGateState.PendingApproval(req)
-                    !unlocked -> AuthGateState.NeedsPasswordUnlock(req)
                     else -> AuthGateState.ApprovedMember(req)
                 }
             }
@@ -551,7 +551,7 @@ class SomitiViewModel(
             initialValue = emptyList()
         )
 
-    val rankBoardEntries: StateFlow<List<RankBoardEntry>> = userRole
+    private val rawRankBoardEntries: StateFlow<List<RankBoardEntry>> = userRole
         .flatMapLatest { role ->
             val ext = extensionsRepository
             if (ext != null && (role == UserRole.ADMIN || role == UserRole.MEMBER)) {
@@ -565,6 +565,19 @@ class SomitiViewModel(
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             initialValue = emptyList()
         )
+
+    // Combined official online rank_board entries + admin-entered hand-cash/ledger savings
+    val rankBoardEntries: StateFlow<List<RankBoardEntry>> = combine(
+        rawRankBoardEntries,
+        transactionsState
+    ) { entries, txState ->
+        val txs = if (txState is UiState.Success) txState.data else emptyList()
+        mergeRankEntriesWithLedgerTransactions(entries, txs)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = emptyList()
+    )
 
     val memberRankings: StateFlow<List<MemberRankStanding>> = combine(
         rankBoardEntries,
@@ -1623,7 +1636,9 @@ class SomitiViewModel(
                         amount = amount,
                         submittedAtMillis = submittedAtMillis,
                         transactionId = transactionId
-                    )
+                    )?.onFailure { rankErr ->
+                        Log.w(TAG, "Failed to record rank_board entry for $submissionId", rankErr)
+                    }
                 }
                 _events.tryEmit("পেমেন্টের তথ্য জমা হয়েছে। অ্যাডমিন যাচাই করে অনুমোদন করবেন।")
                 onComplete()
@@ -1640,6 +1655,9 @@ class SomitiViewModel(
             _isBusy.value = false
             result.onSuccess {
                 extensionsRepository?.updateRankEntryStatus(sub.id, "approved")
+                    ?.onFailure { rankErr ->
+                        Log.w(TAG, "Failed to update rank_board status (approved) for ${sub.id}", rankErr)
+                    }
                 _events.tryEmit("${sub.memberName}-এর সঞ্চয় অনুমোদিত হয়েছে ও হিসাব আপডেট হয়েছে।")
             }.onFailure { err ->
                 _events.tryEmit(err.localizedMessage ?: "পেমেন্ট অনুমোদন করা যায়নি।")
@@ -1654,6 +1672,9 @@ class SomitiViewModel(
             _isBusy.value = false
             result.onSuccess {
                 extensionsRepository?.updateRankEntryStatus(sub.id, "rejected")
+                    ?.onFailure { rankErr ->
+                        Log.w(TAG, "Failed to update rank_board status (rejected) for ${sub.id}", rankErr)
+                    }
                 _events.tryEmit("পেমেন্ট আবেদন বাতিল করা হয়েছে।")
             }.onFailure { err ->
                 _events.tryEmit(err.localizedMessage ?: "পেমেন্ট বাতিল করা যায়নি।")
